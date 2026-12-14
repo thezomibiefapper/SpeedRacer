@@ -1,0 +1,888 @@
+/**
+ * SPEEDRACER audio. Everything is synthesised at runtime with WebAudio: no
+ * sample files, no licensing questions, a few KB of code.
+ *
+ * Buses:
+ *   engine  layered oscillators + wavefolder, one sawtooth rev curve per gear
+ *   music   a procedural synthwave loop whose intensity follows your speed
+ *   crowd   applause and cheers for a win, a deflated groan for a loss
+ *   sfx     countdown horns, gear clacks, typos, boost, keystrokes
+ */
+
+export type AudioPhase = "idle" | "countdown" | "racing" | "finished";
+
+export type EngineState = {
+  speed01: number;
+  gear: number;
+  phase: AudioPhase;
+  boosting: boolean;
+};
+
+const GEAR_COUNT = 6;
+const BPM = 132;
+const BEAT = 60 / BPM;
+const STEP = BEAT / 4;
+
+// A minor pentatonic, low to high.
+const BASS_NOTES = [55.0, 65.41, 73.42, 82.41, 98.0];
+const ARP_NOTES = [220.0, 261.63, 293.66, 329.63, 392.0, 440.0, 523.25];
+const CHORDS = [
+  [110.0, 130.81, 164.81],
+  [98.0, 116.54, 146.83],
+  [87.31, 110.0, 130.81],
+  [98.0, 123.47, 146.83],
+];
+
+type EngineVoices = {
+  osc: OscillatorNode[];
+  gains: GainNode[];
+  sub: OscillatorNode;
+  whine: OscillatorNode;
+  whineGain: GainNode;
+  voiceGain: GainNode;
+  drive: WaveShaperNode;
+  tone: BiquadFilterNode;
+  intake: AudioBufferSourceNode;
+  intakeFilter: BiquadFilterNode;
+  intakeGain: GainNode;
+  wind: AudioBufferSourceNode;
+  windFilter: BiquadFilterNode;
+  windGain: GainNode;
+};
+
+function noiseBuffer(ctx: AudioContext, seconds = 2): AudioBuffer {
+  const length = Math.floor(ctx.sampleRate * seconds);
+  const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+  const data = buffer.getChannelData(0);
+  let last = 0;
+  for (let i = 0; i < length; i += 1) {
+    const white = Math.random() * 2 - 1;
+    last = (last + 0.02 * white) / 1.02;
+    data[i] = white * 0.55 + last * 3.2;
+  }
+  return buffer;
+}
+
+function shaperCurve(amount: number): Float32Array<ArrayBuffer> {
+  const n = 1024;
+  const curve = new Float32Array(new ArrayBuffer(n * 4));
+  for (let i = 0; i < n; i += 1) {
+    const x = (i / (n - 1)) * 2 - 1;
+    curve[i] = ((3 + amount) * x * 20 * (Math.PI / 180)) / (Math.PI + amount * Math.abs(x));
+  }
+  return curve;
+}
+
+export class RaceAudio {
+  private ctx: AudioContext | null = null;
+  private master: GainNode | null = null;
+  private engineBus: GainNode | null = null;
+  private musicBus: GainNode | null = null;
+  private crowdBus: GainNode | null = null;
+  private voices: EngineVoices | null = null;
+  private noise: AudioBuffer | null = null;
+
+  private sfxOn = true;
+  private musicOn = true;
+  private started = false;
+  private unavailable = false;
+
+  private musicTimer: number | null = null;
+  private musicStep = 0;
+  private musicNextTime = 0;
+  private musicIntensity = 0;
+  private musicNodes: { osc: OscillatorNode; gain: GainNode }[] = [];
+  private musicRunning = false;
+
+  private lastGear = 1;
+  private lastBoost = 0;
+  private lastState: EngineState = { speed01: 0, gear: 1, phase: "idle", boosting: false };
+  private lastKeystroke = 0;
+  private crowdLock = 0;
+
+  // Counters used by the test harness to prove lifecycle behaviour.
+  private _updates = 0;
+  private _cheers = 0;
+  private _groans = 0;
+  private _lastPhase: AudioPhase = "idle";
+
+  constructor() {
+    this.loadPrefs();
+  }
+
+  private loadPrefs(): void {
+    if (typeof window === "undefined") return;
+    try {
+      const s = window.localStorage.getItem("sr:sfx");
+      const m = window.localStorage.getItem("sr:music");
+      if (s !== null) this.sfxOn = s === "1";
+      if (m !== null) this.musicOn = m === "1";
+    } catch {
+      // private mode, ignore
+    }
+  }
+
+  private savePrefs(): void {
+    if (typeof window === "undefined") return;
+    try {
+      window.localStorage.setItem("sr:sfx", this.sfxOn ? "1" : "0");
+      window.localStorage.setItem("sr:music", this.musicOn ? "1" : "0");
+    } catch {
+      // ignore
+    }
+  }
+
+  get sfxEnabled(): boolean {
+    return this.sfxOn;
+  }
+
+  get musicEnabled(): boolean {
+    return this.musicOn;
+  }
+
+  get engineRunning(): boolean {
+    return this.started;
+  }
+
+  /** Live bus levels, used by the test harness to prove audio really stops. */
+  get engineLevel(): number {
+    return this.engineBus ? this.engineBus.gain.value : 0;
+  }
+
+  get musicLevel(): number {
+    return this.musicBus ? this.musicBus.gain.value : 0;
+  }
+
+  get ready(): boolean {
+    return this.ctx !== null;
+  }
+
+  /** Call from a user gesture. Safe to call repeatedly. */
+  unlock(): void {
+    if (this.unavailable) return;
+    try {
+      if (!this.ctx) this.init();
+      if (this.ctx && this.ctx.state === "suspended") void this.ctx.resume();
+    } catch (error) {
+      console.warn("[audio] unavailable", error);
+      this.unavailable = true;
+    }
+  }
+
+  private init(): void {
+    const Ctor: typeof AudioContext | undefined =
+      typeof window === "undefined"
+        ? undefined
+        : window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctor) {
+      this.unavailable = true;
+      return;
+    }
+    const ctx = new Ctor();
+    this.ctx = ctx;
+    this.noise = noiseBuffer(ctx);
+
+    const master = ctx.createGain();
+    master.gain.value = 0.92;
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -15;
+    comp.knee.value = 24;
+    comp.ratio.value = 5;
+    comp.attack.value = 0.004;
+    comp.release.value = 0.18;
+    master.connect(comp);
+    comp.connect(ctx.destination);
+    this.master = master;
+
+    this.engineBus = ctx.createGain();
+    this.engineBus.gain.value = 0;
+    this.engineBus.connect(master);
+
+    this.musicBus = ctx.createGain();
+    this.musicBus.gain.value = 0;
+    this.musicBus.connect(master);
+
+    this.crowdBus = ctx.createGain();
+    this.crowdBus.gain.value = 1;
+    this.crowdBus.connect(master);
+  }
+
+  setSfx(next: boolean): void {
+    this.sfxOn = next;
+    this.savePrefs();
+    if (!next) this.stopEngine(0.25);
+    else if (this.ctx && this.lastState.phase === "racing") this.startEngine();
+  }
+
+  setMusic(next: boolean): void {
+    this.musicOn = next;
+    this.savePrefs();
+    if (next) {
+      this.unlock();
+      this.startMusic();
+    } else {
+      this.stopMusic();
+    }
+  }
+
+  // ── engine ────────────────────────────────────────────────────────────────
+  startEngine(): void {
+    if (this.unavailable || !this.sfxOn) return;
+    try {
+      if (!this.ctx) this.init();
+      const ctx = this.ctx;
+      const master = this.master;
+      if (!ctx || !this.engineBus || !this.noise || !master || this.voices) return;
+      if (ctx.state === "suspended") void ctx.resume();
+
+      const voiceGain = ctx.createGain();
+      voiceGain.gain.value = 0.5;
+      const drive = ctx.createWaveShaper();
+      drive.curve = shaperCurve(15);
+      drive.oversample = "2x";
+      const tone = ctx.createBiquadFilter();
+      tone.type = "lowpass";
+      tone.frequency.value = 900;
+      tone.Q.value = 1.05;
+      voiceGain.connect(drive);
+      drive.connect(tone);
+      tone.connect(this.engineBus);
+
+      const defs: { type: OscillatorType; ratio: number; gain: number; detune: number }[] = [
+        { type: "sawtooth", ratio: 1, gain: 0.55, detune: 0 },
+        { type: "sawtooth", ratio: 2, gain: 0.22, detune: 8 },
+        { type: "square", ratio: 1.005, gain: 0.13, detune: -11 },
+        { type: "sawtooth", ratio: 3, gain: 0.09, detune: 5 },
+        { type: "triangle", ratio: 0.5, gain: 0.18, detune: 0 },
+      ];
+      const osc: OscillatorNode[] = [];
+      const gains: GainNode[] = [];
+      for (const def of defs) {
+        const node = ctx.createOscillator();
+        node.type = def.type;
+        node.frequency.value = 70 * def.ratio;
+        node.detune.value = def.detune;
+        const g = ctx.createGain();
+        g.gain.value = def.gain;
+        node.connect(g);
+        g.connect(voiceGain);
+        node.start();
+        osc.push(node);
+        gains.push(g);
+      }
+
+      const sub = ctx.createOscillator();
+      sub.type = "sine";
+      sub.frequency.value = 33;
+      const subGain = ctx.createGain();
+      subGain.gain.value = 0.45;
+      sub.connect(subGain);
+      subGain.connect(voiceGain);
+      sub.start();
+
+      const whine = ctx.createOscillator();
+      whine.type = "triangle";
+      whine.frequency.value = 1100;
+      const whineGain = ctx.createGain();
+      whineGain.gain.value = 0;
+      whine.connect(whineGain);
+      whineGain.connect(this.engineBus);
+      whine.start();
+
+      const intake = ctx.createBufferSource();
+      intake.buffer = this.noise;
+      intake.loop = true;
+      const intakeFilter = ctx.createBiquadFilter();
+      intakeFilter.type = "bandpass";
+      intakeFilter.frequency.value = 1300;
+      intakeFilter.Q.value = 0.75;
+      const intakeGain = ctx.createGain();
+      intakeGain.gain.value = 0;
+      intake.connect(intakeFilter);
+      intakeFilter.connect(intakeGain);
+      intakeGain.connect(this.engineBus);
+      intake.start();
+
+      const wind = ctx.createBufferSource();
+      wind.buffer = this.noise;
+      wind.loop = true;
+      const windFilter = ctx.createBiquadFilter();
+      windFilter.type = "highpass";
+      windFilter.frequency.value = 900;
+      const windGain = ctx.createGain();
+      windGain.gain.value = 0;
+      wind.connect(windFilter);
+      windFilter.connect(windGain);
+      windGain.connect(master);
+      wind.start();
+
+      this.voices = {
+        osc,
+        gains,
+        sub,
+        whine,
+        whineGain,
+        voiceGain,
+        drive,
+        tone,
+        intake,
+        intakeFilter,
+        intakeGain,
+        wind,
+        windFilter,
+        windGain,
+      };
+      this.started = true;
+      this.lastGear = 1;
+      this.apply(this.lastState, true);
+    } catch (error) {
+      console.warn("[audio] engine failed", error);
+      this.unavailable = true;
+    }
+  }
+
+  get updateCount(): number {
+    return this._updates;
+  }
+
+  get cheerCount(): number {
+    return this._cheers;
+  }
+
+  get groanCount(): number {
+    return this._groans;
+  }
+
+  get lastPhase(): AudioPhase {
+    return this._lastPhase;
+  }
+
+  update(state: EngineState): void {
+    this._updates += 1;
+    this._lastPhase = state.phase;
+    this.lastState = state;
+    if (!this.voices || !this.ctx) return;
+    this.apply(state, false);
+    this.musicIntensity = state.phase === "racing" ? Math.max(0, Math.min(1, state.speed01)) : 0;
+  }
+
+  private apply(state: EngineState, force: boolean): void {
+    const v = this.voices;
+    const ctx = this.ctx;
+    if (!v || !ctx) return;
+    const now = ctx.currentTime;
+    const smooth = force ? 0.02 : 0.08;
+    const speed01 = Math.max(0, Math.min(1, state.speed01));
+
+    const gear = Math.max(1, Math.min(GEAR_COUNT, state.gear));
+    const span = speed01 * GEAR_COUNT;
+    const rev = span - Math.floor(span);
+    const rpm01 =
+      state.phase === "racing" ? 0.18 + rev * 0.82 : state.phase === "countdown" ? 0.13 + rev * 0.05 : 0.06;
+    const baseHz = 44 + rpm01 * 176;
+    const ratios = [1, 2, 1.005, 3, 0.5];
+
+    for (let i = 0; i < v.osc.length; i += 1) {
+      v.osc[i].frequency.setTargetAtTime(baseHz * ratios[i], now, smooth);
+    }
+    v.sub.frequency.setTargetAtTime(baseHz * 0.5, now, smooth);
+    v.whine.frequency.setTargetAtTime(680 + rpm01 * 2800, now, smooth);
+    v.whineGain.gain.setTargetAtTime(state.phase === "racing" ? rpm01 * rpm01 * 0.075 : 0, now, 0.12);
+    v.tone.frequency.setTargetAtTime(600 + rpm01 * 5400, now, smooth);
+    v.intakeGain.gain.setTargetAtTime(0.02 + rpm01 * 0.1, now, 0.12);
+    v.intakeFilter.frequency.setTargetAtTime(900 + rpm01 * 2600, now, 0.14);
+    v.windGain.gain.setTargetAtTime(Math.pow(speed01, 1.7) * 0.12, now, 0.2);
+    v.windFilter.frequency.setTargetAtTime(700 + speed01 * 1900, now, 0.2);
+
+    const busLevel =
+      state.phase === "idle"
+        ? 0
+        : state.phase === "countdown"
+          ? 0.17
+          : state.phase === "finished"
+            ? 0
+            : 0.3 + speed01 * 0.36;
+    this.engineBus?.gain.setTargetAtTime(this.sfxOn ? busLevel : 0, now, state.phase === "finished" ? 0.25 : 0.16);
+
+    if (state.boosting && now - this.lastBoost > 1.2) {
+      this.lastBoost = now;
+      this.boost();
+    }
+    if (state.phase === "racing" && gear !== this.lastGear) {
+      const up = gear > this.lastGear;
+      this.lastGear = gear;
+      this.playShift(up);
+    }
+  }
+
+  stopEngine(fade = 0.5): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.engineBus) return;
+    try {
+      const now = ctx.currentTime;
+      this.engineBus.gain.cancelScheduledValues(now);
+      this.engineBus.gain.setTargetAtTime(0, now, Math.max(0.03, fade / 3));
+      if (this.voices) {
+        this.voices.windGain.gain.setTargetAtTime(0, now, 0.2);
+        this.voices.intakeGain.gain.setTargetAtTime(0, now, 0.2);
+        this.voices.whineGain.gain.setTargetAtTime(0, now, 0.2);
+      }
+    } catch {
+      // ignore
+    }
+    this.lastState = { ...this.lastState, phase: "finished", speed01: 0, boosting: false };
+  }
+
+  /** Hard stop: silence everything and tear the voices down. */
+  silenceAll(): void {
+    this.stopEngine(0.15);
+    this.stopMusic();
+  }
+
+  dispose(): void {
+    this.silenceAll();
+    if (this.musicTimer !== null) {
+      window.clearInterval(this.musicTimer);
+      this.musicTimer = null;
+    }
+    const v = this.voices;
+    this.voices = null;
+    this.started = false;
+    try {
+      v?.osc.forEach((o) => o.stop());
+      v?.sub.stop();
+      v?.whine.stop();
+      v?.intake.stop();
+      v?.wind.stop();
+    } catch {
+      // ignore
+    }
+    this.musicNodes.forEach((n) => {
+      try {
+        n.osc.stop();
+      } catch {
+        // ignore
+      }
+    });
+    this.musicNodes = [];
+    const ctx = this.ctx;
+    this.ctx = null;
+    this.master = null;
+    this.engineBus = null;
+    this.musicBus = null;
+    this.crowdBus = null;
+    this.noise = null;
+    if (ctx) window.setTimeout(() => void ctx.close().catch(() => undefined), 200);
+  }
+
+  // ── one shot helpers ──────────────────────────────────────────────────────
+  private blip(freq: number, dur: number, type: OscillatorType, level: number, sweepTo?: number): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.master || !this.sfxOn) return;
+    try {
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, now);
+      if (sweepTo) osc.frequency.exponentialRampToValueAtTime(Math.max(30, sweepTo), now + dur);
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.exponentialRampToValueAtTime(level, now + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      osc.connect(gain);
+      gain.connect(this.master);
+      osc.start(now);
+      osc.stop(now + dur + 0.03);
+    } catch {
+      // ignore
+    }
+  }
+
+  private burst(dur: number, freq: number, level: number, type: BiquadFilterType = "bandpass", q = 1.2, bus?: GainNode | null): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.noise || !this.sfxOn) return;
+    const dest = bus ?? this.master;
+    if (!dest) return;
+    try {
+      const now = ctx.currentTime;
+      const src = ctx.createBufferSource();
+      src.buffer = this.noise;
+      const filter = ctx.createBiquadFilter();
+      filter.type = type;
+      filter.frequency.value = freq;
+      filter.Q.value = q;
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(level, now);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(dest);
+      src.start(now);
+      src.stop(now + dur + 0.02);
+    } catch {
+      // ignore
+    }
+  }
+
+  countdownTick(step: 3 | 2 | 1): void {
+    this.blip(step === 1 ? 900 : 520, 0.24, "square", 0.17);
+  }
+
+  go(): void {
+    this.blip(1200, 0.5, "sawtooth", 0.2, 600);
+    this.blip(600, 0.55, "square", 0.14, 300);
+    this.burst(0.5, 320, 0.16, "lowpass");
+    this.startMusic();
+    if (this.voices) this.apply({ ...this.lastState, speed01: Math.max(0.24, this.lastState.speed01), phase: "racing" }, true);
+  }
+
+  private playShift(up: boolean): void {
+    this.burst(0.09, up ? 2600 : 1700, 0.1, "bandpass");
+    this.blip(up ? 180 : 130, 0.07, "square", 0.05);
+  }
+
+  private boost(): void {
+    this.burst(0.7, 1400, 0.13, "highpass");
+    this.blip(220, 0.6, "sawtooth", 0.07, 1500);
+  }
+
+  typo(): void {
+    this.burst(0.16, 420, 0.2, "lowpass");
+    this.blip(150, 0.14, "square", 0.09, 90);
+  }
+
+  keystroke(): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    if (now - this.lastKeystroke < 0.022) return;
+    this.lastKeystroke = now;
+    this.burst(0.018, 3400, 0.02, "highpass");
+  }
+
+  ui(kind: "click" | "back"): void {
+    if (!this.sfxOn) return;
+    if (kind === "back") this.blip(300, 0.1, "square", 0.06, 180);
+    else this.blip(1500, 0.07, "square", 0.07, 900);
+  }
+
+  // ── crowd ─────────────────────────────────────────────────────────────────
+  /** Big cheer plus applause for the winner. */
+  cheer(): void {
+    const ctx = this.ctx;
+    const dest = this.crowdBus;
+    if (!ctx || !this.sfxOn || !dest || !this.noise) return;
+    const now = ctx.currentTime;
+    if (now - this.crowdLock < 1.2) return;
+    this.crowdLock = now;
+    this._cheers += 1;
+
+    // swelling crowd bed
+    const src = ctx.createBufferSource();
+    src.buffer = this.noise;
+    src.loop = true;
+    const band = ctx.createBiquadFilter();
+    band.type = "bandpass";
+    band.frequency.value = 1250;
+    band.Q.value = 0.55;
+    const swell = ctx.createGain();
+    swell.gain.setValueAtTime(0.0001, now);
+    swell.gain.exponentialRampToValueAtTime(0.3, now + 0.25);
+    swell.gain.setValueAtTime(0.3, now + 1.7);
+    swell.gain.exponentialRampToValueAtTime(0.0001, now + 3.1);
+    src.connect(band);
+    band.connect(swell);
+    swell.connect(dest);
+    src.start(now);
+    src.stop(now + 3.2);
+
+    // whistles and voices over the top
+    for (let i = 0; i < 9; i += 1) {
+      const t = now + 0.1 + Math.random() * 1.9;
+      const osc = ctx.createOscillator();
+      osc.type = i % 3 === 0 ? "sine" : "triangle";
+      const f = 620 + Math.random() * 1500;
+      osc.frequency.setValueAtTime(f, t);
+      osc.frequency.exponentialRampToValueAtTime(f * (1.25 + Math.random() * 0.5), t + 0.35);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.045 + Math.random() * 0.03, t + 0.05);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.4 + Math.random() * 0.3);
+      osc.connect(g);
+      g.connect(dest);
+      osc.start(t);
+      osc.stop(t + 0.8);
+    }
+
+    // applause: dense short claps
+    for (let i = 0; i < 130; i += 1) {
+      const t = now + Math.random() * 2.8;
+      const clap = ctx.createBufferSource();
+      clap.buffer = this.noise;
+      const hp = ctx.createBiquadFilter();
+      hp.type = "bandpass";
+      hp.frequency.value = 1800 + Math.random() * 2600;
+      hp.Q.value = 1.4;
+      const g = ctx.createGain();
+      const level = 0.02 + Math.random() * 0.05;
+      g.gain.setValueAtTime(level, t);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.025 + Math.random() * 0.03);
+      clap.connect(hp);
+      hp.connect(g);
+      g.connect(dest);
+      clap.start(t, Math.random() * 1.5, 0.08);
+      clap.stop(t + 0.09);
+    }
+  }
+
+  /** Deflated "awww" for a loss or a DNF. */
+  groan(): void {
+    const ctx = this.ctx;
+    const dest = this.crowdBus;
+    if (!ctx || !this.sfxOn || !dest || !this.noise) return;
+    const now = ctx.currentTime;
+    if (now - this.crowdLock < 1.2) return;
+    this.crowdLock = now;
+    this._groans += 1;
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.noise;
+    src.loop = true;
+    const band = ctx.createBiquadFilter();
+    band.type = "bandpass";
+    band.Q.value = 0.7;
+    band.frequency.setValueAtTime(1100, now);
+    band.frequency.exponentialRampToValueAtTime(330, now + 1.5);
+    const swell = ctx.createGain();
+    swell.gain.setValueAtTime(0.0001, now);
+    swell.gain.exponentialRampToValueAtTime(0.22, now + 0.22);
+    swell.gain.exponentialRampToValueAtTime(0.0001, now + 2.1);
+    src.connect(band);
+    band.connect(swell);
+    swell.connect(dest);
+    src.start(now);
+    src.stop(now + 2.2);
+
+    // falling vowel voices
+    for (let i = 0; i < 6; i += 1) {
+      const t = now + Math.random() * 0.25;
+      const osc = ctx.createOscillator();
+      osc.type = "sawtooth";
+      const f = 180 + Math.random() * 130;
+      osc.frequency.setValueAtTime(f, t);
+      osc.frequency.exponentialRampToValueAtTime(f * 0.62, t + 1.3);
+      const formant = ctx.createBiquadFilter();
+      formant.type = "bandpass";
+      formant.frequency.value = 480 + Math.random() * 220;
+      formant.Q.value = 6;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.035, t + 0.15);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 1.5);
+      osc.connect(formant);
+      formant.connect(g);
+      g.connect(dest);
+      osc.start(t);
+      osc.stop(t + 1.6);
+    }
+  }
+
+  finish(win: boolean): void {
+    this.stopEngine(win ? 1.2 : 0.9);
+    this.stopMusic(win ? 1.6 : 1.0);
+    if (!this.sfxOn) return;
+    const notes = win ? [523.25, 659.25, 783.99, 1046.5] : [392, 329.63, 261.63];
+    notes.forEach((freq, i) => {
+      window.setTimeout(() => this.blip(freq, 0.42, "triangle", 0.15), i * 135);
+    });
+    window.setTimeout(() => (win ? this.cheer() : this.groan()), win ? 260 : 200);
+  }
+
+  dnf(): void {
+    this.stopEngine(0.7);
+    this.stopMusic(0.8);
+    this.blip(196, 0.5, "sawtooth", 0.13, 70);
+    window.setTimeout(() => this.groan(), 240);
+  }
+
+  // ── procedural race music ─────────────────────────────────────────────────
+  startMusic(): void {
+    if (!this.musicOn || this.musicRunning || this.unavailable) return;
+    try {
+      if (!this.ctx) this.init();
+      const ctx = this.ctx;
+      if (!ctx || !this.musicBus) return;
+      if (ctx.state === "suspended") void ctx.resume();
+      this.musicRunning = true;
+      this.musicStep = 0;
+      this.musicNextTime = ctx.currentTime + 0.08;
+      this.musicBus.gain.cancelScheduledValues(ctx.currentTime);
+      this.musicBus.gain.setTargetAtTime(0.3, ctx.currentTime, 0.4);
+      if (this.musicTimer === null) {
+        this.musicTimer = window.setInterval(() => this.schedule(), 25);
+      }
+    } catch (error) {
+      console.warn("[audio] music failed", error);
+      this.musicRunning = false;
+    }
+  }
+
+  stopMusic(fade = 0.6): void {
+    const ctx = this.ctx;
+    if (this.musicTimer !== null) {
+      window.clearInterval(this.musicTimer);
+      this.musicTimer = null;
+    }
+    this.musicRunning = false;
+    if (!ctx || !this.musicBus) return;
+    try {
+      const now = ctx.currentTime;
+      this.musicBus.gain.cancelScheduledValues(now);
+      this.musicBus.gain.setTargetAtTime(0, now, Math.max(0.05, fade / 3));
+    } catch {
+      // ignore
+    }
+  }
+
+  private schedule(): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.musicRunning) return;
+    const horizon = ctx.currentTime + 0.14;
+    let guard = 0;
+    while (this.musicNextTime < horizon && guard < 64) {
+      guard += 1;
+      this.playStep(this.musicStep, this.musicNextTime);
+      this.musicNextTime += STEP;
+      this.musicStep += 1;
+    }
+  }
+
+  private note(freq: number, t: number, dur: number, type: OscillatorType, level: number, cutoff: number, dest: GainNode): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const osc = ctx.createOscillator();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, t);
+    const filter = ctx.createBiquadFilter();
+    filter.type = "lowpass";
+    filter.frequency.setValueAtTime(cutoff, t);
+    filter.Q.value = 5;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.exponentialRampToValueAtTime(level, t + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(dest);
+    osc.start(t);
+    osc.stop(t + dur + 0.05);
+  }
+
+  private drum(t: number, kind: "kick" | "snare" | "hat"): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.master || !this.noise) return;
+    if (kind === "kick") {
+      const osc = ctx.createOscillator();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(140, t);
+      osc.frequency.exponentialRampToValueAtTime(44, t + 0.12);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.5, t);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.22);
+      osc.connect(g);
+      g.connect(this.musicBus ?? this.master);
+      osc.start(t);
+      osc.stop(t + 0.26);
+      return;
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = this.noise;
+    const filter = ctx.createBiquadFilter();
+    const g = ctx.createGain();
+    if (kind === "snare") {
+      filter.type = "bandpass";
+      filter.frequency.value = 1800;
+      filter.Q.value = 0.9;
+      g.gain.setValueAtTime(0.24, t);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
+    } else {
+      filter.type = "highpass";
+      filter.frequency.value = 7200;
+      g.gain.setValueAtTime(0.09, t);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.045);
+    }
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(this.musicBus ?? this.master);
+    src.start(t, Math.random(), 0.25);
+    src.stop(t + 0.3);
+  }
+
+  private playStep(step: number, t: number): void {
+    const ctx = this.ctx;
+    const bus = this.musicBus;
+    if (!ctx || !bus) return;
+    const bar = Math.floor(step / 16) % 4;
+    const s = step % 16;
+    const intensity = this.musicIntensity;
+    const root = BASS_NOTES[bar % BASS_NOTES.length];
+
+    // drums
+    if (s % 4 === 0) this.drum(t, "kick");
+    if (s === 4 || s === 12) this.drum(t, "snare");
+    if (intensity > 0.12 && s % 2 === 1) this.drum(t, "hat");
+    if (intensity > 0.6 && s === 14) this.drum(t, "snare");
+
+    // bass: driving eighths
+    if (s % 2 === 0) {
+      const note = s % 8 === 6 ? root * 1.5 : root;
+      this.note(note, t, STEP * 1.7, "sawtooth", 0.22, 320 + intensity * 700, bus);
+    }
+
+    // pad on the downbeat of each bar
+    if (s === 0) {
+      const chord = CHORDS[bar % CHORDS.length];
+      chord.forEach((freq, i) => {
+        this.note(freq * 2, t, BEAT * 3.4, "triangle", 0.05 + intensity * 0.03, 900 + intensity * 1400, bus);
+        void i;
+      });
+    }
+
+    // arpeggio once you are flying
+    if (intensity > 0.3 && s % 2 === 1) {
+      const idx = (step * 3 + bar) % ARP_NOTES.length;
+      this.note(ARP_NOTES[idx], t, STEP * 1.4, "square", 0.035 + intensity * 0.05, 1800 + intensity * 3200, bus);
+    }
+
+    // riser every 8 bars
+    if (step % 128 === 120) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noise;
+      const hp = ctx.createBiquadFilter();
+      hp.type = "highpass";
+      hp.frequency.setValueAtTime(400, t);
+      hp.frequency.exponentialRampToValueAtTime(6000, t + BEAT * 2);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.1, t + BEAT * 1.8);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + BEAT * 2);
+      src.connect(hp);
+      hp.connect(g);
+      g.connect(bus);
+      src.start(t, 0, BEAT * 2.2);
+      src.stop(t + BEAT * 2.2);
+    }
+  }
+}
+
+let shared: RaceAudio | null = null;
+
+export function getRaceAudio(): RaceAudio {
+  if (!shared) shared = new RaceAudio();
+  return shared;
+}
+
+export function disposeRaceAudio(): void {
+  shared?.dispose();
+  shared = null;
+}
