@@ -1,23 +1,20 @@
 import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
-import localFont from "next/font/local";
+import { Barlow_Condensed, Chakra_Petch, Inter } from "next/font/google";
 import "./globals.css";
 
-const display = localFont({
-  src: [
-    { path: "../fonts/barlow-condensed-600.woff2", weight: "600", style: "normal" },
-    { path: "../fonts/barlow-condensed-700.woff2", weight: "700", style: "normal" },
-    { path: "../fonts/barlow-condensed-800.woff2", weight: "800", style: "normal" },
-    { path: "../fonts/barlow-condensed-800-italic.woff2", weight: "800", style: "italic" },
-  ],
+const display = Barlow_Condensed({
+  subsets: ["latin"],
+  weight: ["600", "700", "800"],
+  style: ["normal", "italic"],
   variable: "--font-barlow",
   display: "swap",
   fallback: ["Arial Narrow", "Arial", "sans-serif"],
   preload: true,
 });
 
-const sans = localFont({
-  src: [{ path: "../fonts/inter-variable.woff2", weight: "400 700", style: "normal" }],
+const sans = Inter({
+  subsets: ["latin"],
   variable: "--font-inter",
   display: "swap",
   fallback: ["system-ui", "Segoe UI", "sans-serif"],
@@ -26,12 +23,10 @@ const sans = localFont({
 
 // HUD numerals, the wordmark and the speedometer read far better in a squarish
 // technical face than in a humanist sans.
-const brand = localFont({
-  src: [
-    { path: "../fonts/chakra-600.woff2", weight: "600", style: "normal" },
-    { path: "../fonts/chakra-700.woff2", weight: "700", style: "normal" },
-    { path: "../fonts/chakra-700-italic.woff2", weight: "700", style: "italic" },
-  ],
+const brand = Chakra_Petch({
+  subsets: ["latin"],
+  weight: ["600", "700"],
+  style: ["normal", "italic"],
   variable: "--font-chakra",
   display: "swap",
   fallback: ["Barlow Condensed", "Arial Narrow", "sans-serif"],
