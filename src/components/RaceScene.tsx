@@ -44,11 +44,13 @@ export default function RaceScene({
   const distanceRef = useRef(raceDistance);
   const rendererRef = useRef<RendererHandle | null>(null);
   const onRendererRef = useRef(onRenderer);
-  stateRef.current = getViewState;
-  readyRef.current = onReady;
-  racersRef.current = racers;
-  distanceRef.current = raceDistance;
-  onRendererRef.current = onRenderer;
+  useEffect(() => {
+    stateRef.current = getViewState;
+    readyRef.current = onReady;
+    racersRef.current = racers;
+    distanceRef.current = raceDistance;
+    onRendererRef.current = onRenderer;
+  });
 
   useEffect(() => {
     let cancelled = false;

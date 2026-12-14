@@ -1,7 +1,8 @@
-import { desc, eq, gt, sql } from "drizzle-orm";
-import { db } from "@/db";
+import { desc, eq, sql } from "drizzle-orm";
+import { isDatabaseConfigured, withDb } from "@/db";
 import { raceResults } from "@/db/schema";
 import { clampColorIndex, isCarId, type CarId } from "@/lib/cars";
+import { memLoadBoard } from "./memory-store";
 
 export type LeaderRow = {
   id: number;
@@ -124,8 +125,10 @@ const EMPTY: BoardData = {
 
 /** Everything the landing page needs. Never throws: a cold DB renders empty. */
 export async function loadBoard(handle?: string | null): Promise<BoardData> {
+  if (!isDatabaseConfigured()) return memLoadBoard(handle);
   try {
-    const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+    return await withDb(async (db) => {
+      const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
 
     const [totals] = await db
       .select({
@@ -216,19 +219,20 @@ export async function loadBoard(handle?: string | null): Promise<BoardData> {
       };
     }
 
-    return {
-      stats: {
-        totalRaces: Number(totals?.totalRaces ?? 0),
-        bestWpm: Number(totals?.bestWpm ?? 0),
-        avgWpm: Number(totals?.avgWpm ?? 0),
-        multiplayerRaces: Number(totals?.multiplayerRaces ?? 0),
-        racers: Number(totals?.racers ?? 0),
-      },
-      allTime: allTimeRaw.map(toRow).filter((r): r is LeaderRow => r !== null),
-      weekly: weeklyRaw.map(toRow).filter((r): r is LeaderRow => r !== null),
-      rankers,
-      personal,
-    };
+      return {
+        stats: {
+          totalRaces: Number(totals?.totalRaces ?? 0),
+          bestWpm: Number(totals?.bestWpm ?? 0),
+          avgWpm: Number(totals?.avgWpm ?? 0),
+          multiplayerRaces: Number(totals?.multiplayerRaces ?? 0),
+          racers: Number(totals?.racers ?? 0),
+        },
+        allTime: allTimeRaw.map(toRow).filter((r): r is LeaderRow => r !== null),
+        weekly: weeklyRaw.map(toRow).filter((r): r is LeaderRow => r !== null),
+        rankers,
+        personal,
+      };
+    });
   } catch (error) {
     console.error("[leaderboard]", error);
     return EMPTY;

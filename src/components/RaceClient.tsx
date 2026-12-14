@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
@@ -291,6 +292,10 @@ function writeFlag(key: string, value: boolean): void {
   }
 }
 
+const noopSubscribe = () => () => undefined;
+const getCaptureSnapshot = () => new URLSearchParams(window.location.search).has("capture");
+const getServerCaptureSnapshot = () => false;
+
 // ── component ───────────────────────────────────────────────────────────────
 export default function RaceClient({
   mode,
@@ -310,12 +315,8 @@ export default function RaceClient({
   onLeave,
 }: RaceClientProps) {
   const total = text.length;
-  // Recording harness flag. It starts false so the server HTML and the first
-  // client render always agree, then flips on after mount.
-  const [captureMode, setCaptureMode] = useState(false);
-  useEffect(() => {
-    setCaptureMode(new URLSearchParams(window.location.search).has("capture"));
-  }, []);
+  // Recording harness flag. Server snapshot is false so hydration always agrees.
+  const captureMode = useSyncExternalStore(noopSubscribe, getCaptureSnapshot, getServerCaptureSnapshot);
 
   const [boot] = useState(() => {
     const typed = initialTyped(mode, room, text, seatSeeds[0]?.id);
@@ -330,17 +331,14 @@ export default function RaceClient({
   const dnfAtRef = useRef<number | null>(null);
   const rivalsDoneAtRef = useRef<number | null>(null);
   const roomRef = useRef<RoomStateDto | null | undefined>(room);
-  roomRef.current = room;
   const loggedRef = useRef(false);
   const offsetRef = useRef(0);
-  if (room && typeof room.serverNow === "number") offsetRef.current = room.serverNow - Date.now();
 
   // Virtual clock for the recording harness. Off by default.
-  const clockRef = useRef({ base: Date.now(), offset: 0 });
+  const clockRef = useRef({ base: 0, offset: 0 });
   const now = useCallback(() => (captureMode ? clockRef.current.base + clockRef.current.offset : Date.now()), [captureMode]);
 
   const callbacksRef = useRef({ onRematch, onServerState, onRaceAgain, onLeave });
-  callbacksRef.current = { onRematch, onServerState, onRaceAgain, onLeave };
 
   const viewRef = useRef<SceneViewState>({
     phase: "countdown",
@@ -348,13 +346,11 @@ export default function RaceClient({
     targets: boot.seats.map((s) => ({ progress: Math.max(0, Math.min(1, s.progress / total)), finished: s.finishedAt !== null })),
   });
 
-  const [goAt, setGoAt] = useState<number | null>(typeof goAtLocal === "number" ? goAtLocal : null);
   const [typed, setTyped] = useState(boot.typed);
   const [sceneReady, setSceneReady] = useState(false);
   const [focused, setFocused] = useState(false);
   const [flashError, setFlashError] = useState(0);
   const [blockedChar, setBlockedChar] = useState<string | null>(null);
-  const [boosting, setBoosting] = useState(false);
   const [sfxOn, setSfxOn] = useState(true);
   const [musicOn, setMusicOn] = useState(true);
   const [focusMode, setFocusMode] = useState(false);
@@ -377,8 +373,22 @@ export default function RaceClient({
   const rendererRef = useRef<RendererHandle | null>(null);
   const tickRef = useRef<() => void>(() => undefined);
   const sendRef = useRef({ lastProgress: -1, lastAt: 0, inFlight: false });
+  const musicOnRef = useRef(musicOn);
 
-  if (typeof goAtLocal === "number" && goAtRef.current !== goAtLocal) goAtRef.current = goAtLocal;
+  useEffect(() => {
+    roomRef.current = room;
+    if (room && typeof room.serverNow === "number") {
+      offsetRef.current = room.serverNow - Date.now();
+    }
+  }, [room]);
+
+  useEffect(() => {
+    callbacksRef.current = { onRematch, onServerState, onRaceAgain, onLeave };
+  }, [onRematch, onServerState, onRaceAgain, onLeave]);
+
+  useEffect(() => {
+    musicOnRef.current = musicOn;
+  }, [musicOn]);
 
   const audio = () => {
     if (!audioRef.current) audioRef.current = getRaceAudio();
@@ -503,7 +513,7 @@ export default function RaceClient({
         }
       })();
     },
-    [completeSeat, logResult, mode, playerToken, roomCode, syncView, total],
+    [captureMode, completeSeat, logResult, mode, playerToken, roomCode, syncView, total],
   );
 
   // ── go signal ─────────────────────────────────────────────────────────────
@@ -511,11 +521,8 @@ export default function RaceClient({
     clockRef.current.base = Date.now();
     if (typeof goAtLocal === "number") {
       goAtRef.current = goAtLocal;
-      setGoAt(goAtLocal);
     } else {
-      const armed = clockRef.current.base + SOLO_GO_LEAD_MS;
-      goAtRef.current = armed;
-      setGoAt(armed);
+      goAtRef.current = clockRef.current.base + SOLO_GO_LEAD_MS;
     }
     lastTickRef.current = clockRef.current.base;
   }, [goAtLocal]);
@@ -535,11 +542,14 @@ export default function RaceClient({
 
   // Preferences load after mount so the first render matches the server HTML.
   useEffect(() => {
-    const a = audio();
-    setSfxOn(a.sfxEnabled);
-    setMusicOn(a.musicEnabled);
-    setFocusMode(readFlag("sr:focus", false));
-    setCameraMode((readFlag("sr:camera", false) ? "close" : "chase") as CameraMode);
+    const frame = window.requestAnimationFrame(() => {
+      const a = audio();
+      setSfxOn(a.sfxEnabled);
+      setMusicOn(a.musicEnabled);
+      setFocusMode(readFlag("sr:focus", false));
+      setCameraMode((readFlag("sr:camera", false) ? "close" : "chase") as CameraMode);
+    });
+    return () => window.cancelAnimationFrame(frame);
   }, []);
 
   // ── audio plumbing ────────────────────────────────────────────────────────
@@ -558,10 +568,7 @@ export default function RaceClient({
       // Leaving a race must never leave the engine running.
       a.silenceAll();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const musicOnRef = useRef(musicOn);
-  musicOnRef.current = musicOn;
 
   const toggleSfx = useCallback(() => {
     const a = audio();
@@ -766,7 +773,6 @@ export default function RaceClient({
     return () => {
       delete window.__srAudio;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [audioDebug]);
 
   useEffect(() => {
@@ -939,9 +945,7 @@ export default function RaceClient({
     matchedRef.current = matched;
   };
 
-  useEffect(() => {
-    setBoosting(hud.phase === "racing" && !hud.playerDone && hud.playerWpm >= BOOST_WPM_THRESHOLD);
-  }, [hud.phase, hud.playerDone, hud.playerWpm]);
+  const boosting = hud.phase === "racing" && !hud.playerDone && hud.playerWpm >= BOOST_WPM_THRESHOLD;
 
   // ── text tokens ───────────────────────────────────────────────────────────
   const tokens = useMemo<Token[]>(() => {
@@ -994,7 +998,17 @@ export default function RaceClient({
   const statusLine = hud.phase === "finished" ? "Race over" : canType ? (focused ? "Type to drive" : "Click here to focus") : "Hold your line";
 
   return (
-    <div className="relative flex h-dvh w-full select-none flex-col overflow-hidden bg-[#05060b] text-white">
+    <div
+      className="relative flex h-dvh w-full select-none flex-col overflow-hidden bg-[#05060b] text-white"
+      onPointerDown={(event) => {
+        const target = event.target as HTMLElement | null;
+        if (target?.closest("button, a, input")) return;
+        audio().unlock();
+        audio().startEngine();
+        if (musicOnRef.current) audio().startMusic();
+        focusInput();
+      }}
+    >
       <RaceScene
         racers={visualRacers}
         getViewState={getViewState}
@@ -1268,7 +1282,7 @@ export default function RaceClient({
           mode={mode}
           tier={tier}
           isHost={isHost}
-          roomPhase={roomRef.current?.phase}
+          roomPhase={room?.phase}
           rematchPending={rematchPending}
           newlyUnlockedCars={newlyUnlockedCars}
           updatedNearbyAvg={updatedNearbyAvg}
@@ -1647,30 +1661,34 @@ export function SoloRace({
   // nearby average speed, sync the rival speeds if no explicit targetWpm was passed.
   useEffect(() => {
     if (!adaptive) return;
-    const urlParams = new URLSearchParams(window.location.search);
-    if (urlParams.has("targetWpm") || urlParams.has("capture")) return;
-    const stats = readSpeedStats();
-    if (stats.nearbyAvgWpm <= 0) return;
-    const pace = resolveAdaptivePace(stats.nearbyAvgWpm);
-    const me = seats[0];
-    if (!me) return;
-    const bots = buildRivals(rivalCount, pace.difficulty, me.carId, pace.targetWpm);
-    setRace((prev) => ({
-      ...prev,
-      difficulty: pace.difficulty,
-      seats: [
-        me,
-        ...bots.map((bot) => ({
-          id: bot.id,
-          name: bot.name,
-          carId: bot.carId,
-          colorIndex: bot.colorIndex,
-          isBot: true,
-          botWpm: bot.botWpm,
-          botAccuracy: bot.accuracy,
-        })),
-      ],
-    }));
+    const frame = window.requestAnimationFrame(() => {
+      const urlParams = new URLSearchParams(window.location.search);
+      if (urlParams.has("targetWpm") || urlParams.has("capture")) return;
+      const stats = readSpeedStats();
+      if (stats.nearbyAvgWpm <= 0) return;
+      const pace = resolveAdaptivePace(stats.nearbyAvgWpm);
+      const me = seats[0];
+      if (!me) return;
+      const bots = buildRivals(rivalCount, pace.difficulty, me.carId, pace.targetWpm);
+      setRace((prev) => ({
+        ...prev,
+        difficulty: pace.difficulty,
+        seats: [
+          me,
+          ...bots.map((bot) => ({
+            id: bot.id,
+            name: bot.name,
+            carId: bot.carId,
+            colorIndex: bot.colorIndex,
+            isBot: true,
+            botWpm: bot.botWpm,
+            botAccuracy: bot.accuracy,
+          })),
+        ],
+      }));
+      setRun((v) => v + 1);
+    });
+    return () => window.cancelAnimationFrame(frame);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

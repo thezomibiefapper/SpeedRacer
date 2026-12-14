@@ -1,9 +1,17 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";
-import { eq, or, sql } from "drizzle-orm";
-import { db } from "@/db";
+import { eq, sql } from "drizzle-orm";
+import { isDatabaseConfigured, withDb } from "@/db";
 import { accounts } from "@/db/schema";
+import {
+  memCreateLocalAccount,
+  memFindAccountByHandle,
+  memReadAccount,
+  memUpsertGoogleAccount,
+  type MemoryAccount,
+} from "./memory-store";
 import { sanitizeName } from "./race-core";
+import { getSiteUrl } from "./site-url";
 
 export const SESSION_COOKIE = "sr_session";
 export const STATE_COOKIE = "sr_oauth";
@@ -26,12 +34,12 @@ export type SessionAccount = {
   wins: number;
 };
 
-export function googleConfig(): { clientId: string; clientSecret: string; redirect: string } | null {
+export function googleConfig(requestOrigin?: string): { clientId: string; clientSecret: string; redirect: string } | null {
   const clientId = process.env.GOOGLE_CLIENT_ID ?? process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID ?? "";
   const clientSecret = process.env.GOOGLE_CLIENT_SECRET ?? "";
-  const origin = process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000";
+  const origin = getSiteUrl(requestOrigin);
   if (!clientId || !clientSecret) return null;
-  return { clientId, clientSecret, redirect: `${origin.replace(/\/$/, "")}/api/auth/google/callback` };
+  return { clientId, clientSecret, redirect: `${origin}/api/auth/google/callback` };
 }
 
 function secret(): string {
@@ -74,7 +82,7 @@ function randomHandle(): string {
   return `racer-${out}`;
 }
 
-function toSession(row: typeof accounts.$inferSelect): SessionAccount {
+function toSession(row: typeof accounts.$inferSelect | MemoryAccount): SessionAccount {
   return {
     id: row.id,
     handle: row.handle,
@@ -95,32 +103,47 @@ export async function readSessionAccount(): Promise<SessionAccount | null> {
     const store = await cookies();
     const accountId = decodeSession(store.get(SESSION_COOKIE)?.value);
     if (accountId === null) return null;
-    const [row] = await db.select().from(accounts).where(eq(accounts.id, accountId)).limit(1);
-    return row ? toSession(row) : null;
+    if (!isDatabaseConfigured()) {
+      const mem = memReadAccount(accountId);
+      return mem ? toSession(mem) : null;
+    }
+    return await withDb(async (db) => {
+      const [row] = await db.select().from(accounts).where(eq(accounts.id, accountId)).limit(1);
+      return row ? toSession(row) : null;
+    });
   } catch (error) {
     console.error("[auth:session]", error);
     return null;
   }
 }
 
-export function sessionCookie(name: string, value: string, maxAgeSeconds: number) {
+export function isHttpsRequest(request?: Request): boolean {
+  if (!request) return process.env.NODE_ENV === "production";
+  const proto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+  if (proto === "https") return true;
+  if (proto === "http") return false;
+  return request.url.startsWith("https://") || process.env.NODE_ENV === "production";
+}
+
+export function sessionCookie(name: string, value: string, maxAgeSeconds: number, request?: Request) {
+  const https = isHttpsRequest(request);
   return {
     name,
     value,
     maxAge: maxAgeSeconds,
     httpOnly: true,
-    sameSite: "lax" as const,
-    secure: process.env.NODE_ENV === "production",
+    sameSite: (https ? "none" : "lax") as "none" | "lax",
+    secure: https,
     path: "/",
   };
 }
 
-export function createSessionCookie(accountId: number) {
-  return sessionCookie(SESSION_COOKIE, encodeSession(accountId), SESSION_TTL_MS / 1000);
+export function createSessionCookie(accountId: number, request?: Request) {
+  return sessionCookie(SESSION_COOKIE, encodeSession(accountId), SESSION_TTL_MS / 1000, request);
 }
 
-export function clearSessionCookie() {
-  return { ...sessionCookie(SESSION_COOKIE, "", 0), maxAge: 0, expires: new Date(0) };
+export function clearSessionCookie(request?: Request) {
+  return { ...sessionCookie(SESSION_COOKIE, "", 0, request), maxAge: 0, expires: new Date(0) };
 }
 
 /** Create-or-update an account from a Google profile. */
@@ -130,86 +153,96 @@ export async function upsertGoogleAccount(profile: {
   name?: string;
   picture?: string;
 }): Promise<SessionAccount> {
+  if (!isDatabaseConfigured()) {
+    return toSession(memUpsertGoogleAccount(profile));
+  }
   const displayName = sanitizeName(profile.name ?? "", "Racer");
-  const existing = await db
-    .select()
-    .from(accounts)
-    .where(or(eq(accounts.provider, "google"), sql`false`))
-    .limit(0);
-  void existing;
+  return withDb(async (db) => {
+    const [found] = await db
+      .select()
+      .from(accounts)
+      .where(sql`${accounts.provider} = 'google' and ${accounts.sub} = ${profile.sub}`)
+      .limit(1);
 
-  const [found] = await db
-    .select()
-    .from(accounts)
-    .where(sql`${accounts.provider} = 'google' and ${accounts.sub} = ${profile.sub}`)
-    .limit(1);
+    if (found) {
+      const [updated] = await db
+        .update(accounts)
+        .set({
+          displayName,
+          email: profile.email ?? found.email,
+          avatarUrl: profile.picture ?? found.avatarUrl,
+          lastLoginAt: new Date(),
+        })
+        .where(eq(accounts.id, found.id))
+        .returning();
+      return toSession(updated ?? found);
+    }
 
-  if (found) {
-    const [updated] = await db
-      .update(accounts)
-      .set({
+    // Handle must stay unique: start from the display name, fall back to random.
+    const base =
+      displayName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "")
+        .slice(0, 18) || "racer";
+    let handle = base;
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const clash = await db.select({ id: accounts.id }).from(accounts).where(eq(accounts.handle, handle)).limit(1);
+      if (clash.length === 0) break;
+      handle = `${base}${attempt + 1}`;
+      if (attempt === 5) handle = randomHandle();
+    }
+
+    const [created] = await db
+      .insert(accounts)
+      .values({
+        handle,
+        provider: "google",
+        sub: profile.sub,
+        email: profile.email ?? null,
         displayName,
-        email: profile.email ?? found.email,
-        avatarUrl: profile.picture ?? found.avatarUrl,
+        avatarUrl: profile.picture ?? null,
         lastLoginAt: new Date(),
       })
-      .where(eq(accounts.id, found.id))
       .returning();
-    return toSession(updated ?? found);
-  }
-
-  // Handle must stay unique: start from the display name, fall back to random.
-  const base = displayName
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "")
-    .slice(0, 18) || "racer";
-  let handle = base;
-  for (let attempt = 0; attempt < 6; attempt += 1) {
-    const clash = await db.select({ id: accounts.id }).from(accounts).where(eq(accounts.handle, handle)).limit(1);
-    if (clash.length === 0) break;
-    handle = `${base}${attempt + 1}`;
-    if (attempt === 5) handle = randomHandle();
-  }
-
-  const [created] = await db
-    .insert(accounts)
-    .values({
-      handle,
-      provider: "google",
-      sub: profile.sub,
-      email: profile.email ?? null,
-      displayName,
-      avatarUrl: profile.picture ?? null,
-      lastLoginAt: new Date(),
-    })
-    .returning();
-  return toSession(created);
+    return toSession(created);
+  });
 }
 
 /** Local (no-OAuth) account used when Google keys are not configured. */
 export async function createLocalAccount(nameInput: string): Promise<SessionAccount> {
-  const displayName = sanitizeName(nameInput, "Racer");
-  let handle =
-    displayName
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "")
-      .slice(0, 18) || "racer";
-  for (let attempt = 0; attempt < 8; attempt += 1) {
-    const clash = await db.select({ id: accounts.id }).from(accounts).where(eq(accounts.handle, handle)).limit(1);
-    if (clash.length === 0) break;
-    handle = `${(displayName.toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 14) || "racer")}${attempt + 1}`;
-    if (attempt === 7) handle = randomHandle();
+  if (!isDatabaseConfigured()) {
+    return toSession(memCreateLocalAccount(nameInput));
   }
-  const [created] = await db
-    .insert(accounts)
-    .values({ handle, provider: "local", displayName, lastLoginAt: new Date() })
-    .returning();
-  return toSession(created);
+  const displayName = sanitizeName(nameInput, "Racer");
+  return withDb(async (db) => {
+    let handle =
+      displayName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "")
+        .slice(0, 18) || "racer";
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const clash = await db.select({ id: accounts.id }).from(accounts).where(eq(accounts.handle, handle)).limit(1);
+      if (clash.length === 0) break;
+      handle = `${(displayName.toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 14) || "racer")}${attempt + 1}`;
+      if (attempt === 7) handle = randomHandle();
+    }
+    const [created] = await db
+      .insert(accounts)
+      .values({ handle, provider: "local", displayName, lastLoginAt: new Date() })
+      .returning();
+    return toSession(created);
+  });
 }
 
 export async function findAccountByHandle(handle: string): Promise<SessionAccount | null> {
-  const [row] = await db.select().from(accounts).where(eq(accounts.handle, handle)).limit(1);
-  return row ? toSession(row) : null;
+  if (!isDatabaseConfigured()) {
+    const mem = memFindAccountByHandle(handle);
+    return mem ? toSession(mem) : null;
+  }
+  return withDb(async (db) => {
+    const [row] = await db.select().from(accounts).where(eq(accounts.handle, handle)).limit(1);
+    return row ? toSession(row) : null;
+  });
 }
 
 // ── OAuth helpers ───────────────────────────────────────────────────────────
@@ -220,10 +253,9 @@ export function createState(returnTo: string): {
   cookieValue: string;
 } {
   const state = randomBytes(16).toString("hex");
-  // PKCE: Google receives the HMAC-derived challenge and we send the verifier
-  // on the token exchange.
+  // PKCE S256 (RFC 7636): SHA-256 hash of the verifier, base64url encoded.
   const verifier = randomBytes(32).toString("base64url");
-  const challenge = createHmac("sha256", "speedracer-pkce").update(verifier).digest("base64url");
+  const challenge = createHash("sha256").update(verifier).digest("base64url");
   const payload = Buffer.from(JSON.stringify({ s: state, v: verifier, r: returnTo, t: Date.now() })).toString(
     "base64url",
   );

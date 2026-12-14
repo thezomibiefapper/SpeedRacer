@@ -15,7 +15,7 @@ export async function POST(request: Request) {
     }
     const account = await createLocalAccount(name);
     const response = NextResponse.json({ account });
-    response.cookies.set(createSessionCookie(account.id));
+    response.cookies.set(createSessionCookie(account.id, request));
     return response;
   } catch (error) {
     console.error("[auth:local]", error);

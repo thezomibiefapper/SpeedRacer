@@ -9,7 +9,7 @@ export async function GET(request: Request) {
   const rawReturn = url.searchParams.get("returnTo") ?? "/";
   // Only allow same-origin relative paths.
   const returnTo = rawReturn.startsWith("/") && !rawReturn.startsWith("//") ? rawReturn : "/";
-  const config = googleConfig();
+  const config = googleConfig(url.origin);
 
   if (!config) {
     return NextResponse.json(
@@ -24,6 +24,6 @@ export async function GET(request: Request) {
 
   const { state, challenge, cookieValue } = createState(returnTo);
   const store = await cookies();
-  store.set(sessionCookie(STATE_COOKIE, cookieValue, 600));
+  store.set(sessionCookie(STATE_COOKIE, cookieValue, 600, request));
   return NextResponse.redirect(googleAuthUrl(config, state, challenge), 302);
 }

@@ -15,7 +15,7 @@ export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
   const url = new URL(request.url);
-  const config = googleConfig();
+  const config = googleConfig(url.origin);
   const denied = (reason: string) =>
     NextResponse.redirect(new URL(`/auth-status?state=error&reason=${encodeURIComponent(reason)}`, url), 302);
 
@@ -46,7 +46,7 @@ export async function GET(request: Request) {
 
   const account = await upsertGoogleAccount(profile);
   const response = NextResponse.redirect(new URL(stateData.returnTo || "/", url), 302);
-  response.cookies.set(createSessionCookie(account.id));
+  response.cookies.set(createSessionCookie(account.id, request));
   response.cookies.delete(STATE_COOKIE);
   return response;
 }

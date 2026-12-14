@@ -1,6 +1,6 @@
 import { randomInt } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
-import { db } from "@/db";
+import { isDatabaseConfigured, withDb, type Database } from "@/db";
 import { accounts, raceResults, roomPlayers, rooms } from "@/db/schema";
 import { type CarId } from "./cars";
 import {
@@ -18,7 +18,20 @@ import {
   type RoomStateDto,
   type Tier,
 } from "./race-core";
+import {
+  memCreateRoom,
+  memFinishRoom,
+  memJoinRoom,
+  memLoadRoomState,
+  memRecordSoloResult,
+  memRematchRoom,
+  memStartRoom,
+  memWriteProgress,
+  RoomError,
+} from "./memory-store";
 import { pickText } from "./texts";
+
+export { RoomError };
 
 type RoomRow = typeof rooms.$inferSelect;
 type PlayerRow = typeof roomPlayers.$inferSelect;
@@ -31,15 +44,6 @@ export type AccountTag = {
 };
 
 export const NO_ACCOUNT: AccountTag = { accountId: null, handle: null, avatarUrl: null };
-
-export class RoomError extends Error {
-  status: number;
-  constructor(status: number, message: string) {
-    super(message);
-    this.name = "RoomError";
-    this.status = status;
-  }
-}
 
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const CODE_PATTERN = /^[A-Z0-9]{4,8}$/;
@@ -106,9 +110,11 @@ function toState(room: RoomRow, players: PlayerRow[], now: number): RoomStateDto
   };
 }
 
+type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
+
 /** Fold a finished run into the permanent account record. */
 async function applyAccountResult(
-  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+  tx: Tx,
   tag: AccountTag,
   input: { wpm: number; accuracy: number; place: number; chars: number; dnf: boolean },
 ): Promise<void> {
@@ -130,7 +136,7 @@ async function applyAccountResult(
 }
 
 async function insertResult(
-  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+  tx: Tx,
   values: {
     tag: AccountTag;
     racerName: string;
@@ -172,7 +178,7 @@ async function insertResult(
  * produces a leaderboard. A hard time limit covers the case where nobody
  * finishes at all, and a stale heartbeat (closed tab) fails immediately.
  */
-async function resolveStalledPlayers(roomId: number, now: number): Promise<boolean> {
+async function resolveStalledPlayers(db: Database, roomId: number, now: number): Promise<boolean> {
   const [room] = await db.select().from(rooms).where(eq(rooms.id, roomId)).limit(1);
   if (!room) return false;
   const players = await db.select().from(roomPlayers).where(eq(roomPlayers.roomId, roomId));
@@ -256,8 +262,8 @@ async function resolveStalledPlayers(roomId: number, now: number): Promise<boole
   return true;
 }
 
-/** Load a room, promote a due countdown, and sweep stalled racers. */
-export async function loadRoomState(codeRaw: string): Promise<RoomStateDto | null> {
+/** Internal room loader using an already-open request-scoped Database handle. */
+async function loadRoomStateWithDb(db: Database, codeRaw: string): Promise<RoomStateDto | null> {
   const code = normalizeCode(codeRaw);
   if (!CODE_PATTERN.test(code)) return null;
   const [found] = await db.select().from(rooms).where(eq(rooms.code, code)).limit(1);
@@ -273,7 +279,7 @@ export async function loadRoomState(codeRaw: string): Promise<RoomStateDto | nul
     room = { ...room, status: "racing", startedAt: room.goAt };
   }
 
-  const changed = await resolveStalledPlayers(room.id, now);
+  const changed = await resolveStalledPlayers(db, room.id, now);
   if (changed) {
     const [refreshed] = await db.select().from(rooms).where(eq(rooms.id, room.id)).limit(1);
     if (refreshed) room = refreshed;
@@ -287,13 +293,17 @@ export async function loadRoomState(codeRaw: string): Promise<RoomStateDto | nul
   return toState(room, players, now);
 }
 
-async function freshState(code: string): Promise<RoomStateDto> {
-  const state = await loadRoomState(code);
+/** Load a room, promote a due countdown, and sweep stalled racers. */
+export async function loadRoomState(codeRaw: string): Promise<RoomStateDto | null> {
+  if (!isDatabaseConfigured()) return memLoadRoomState(codeRaw);
+  return withDb((db) => loadRoomStateWithDb(db, codeRaw));
+}
+
+async function freshState(db: Database, code: string): Promise<RoomStateDto> {
+  const state = await loadRoomStateWithDb(db, code);
   if (!state) throw new RoomError(404, "Room not found");
   return state;
 }
-
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 async function lockRoom(tx: Tx, code: string): Promise<{ room: RoomRow; players: PlayerRow[] }> {
   const [match] = await tx.select({ id: rooms.id }).from(rooms).where(eq(rooms.code, code)).limit(1);
@@ -330,52 +340,55 @@ export async function createRoom(
   },
   tag: AccountTag = NO_ACCOUNT,
 ): Promise<{ code: string; playerId: string; token: string; state: RoomStateDto }> {
+  if (!isDatabaseConfigured()) return memCreateRoom(input, tag);
   const capacity = Math.min(MAX_PLAYERS, Math.max(MIN_PLAYERS, Math.trunc(input.capacity) || 2));
   const text = pickText("street");
 
-  let inserted: RoomRow | null = null;
-  for (let attempt = 0; attempt < 8 && !inserted; attempt += 1) {
-    const code = makeCode();
-    const existing = await db.select({ id: rooms.id }).from(rooms).where(eq(rooms.code, code)).limit(1);
-    if (existing.length > 0) continue;
-    try {
-      const [row] = await db
-        .insert(rooms)
-        .values({
-          code,
-          status: "lobby",
-          capacity,
-          tier: text.tier,
-          textId: text.id,
-          text: text.text,
-          round: 0,
-        })
-        .returning();
-      inserted = row;
-    } catch {
-      inserted = null;
+  return withDb(async (db) => {
+    let inserted: RoomRow | null = null;
+    for (let attempt = 0; attempt < 8 && !inserted; attempt += 1) {
+      const code = makeCode();
+      const existing = await db.select({ id: rooms.id }).from(rooms).where(eq(rooms.code, code)).limit(1);
+      if (existing.length > 0) continue;
+      try {
+        const [row] = await db
+          .insert(rooms)
+          .values({
+            code,
+            status: "lobby",
+            capacity,
+            tier: text.tier,
+            textId: text.id,
+            text: text.text,
+            round: 0,
+          })
+          .returning();
+        inserted = row;
+      } catch {
+        inserted = null;
+      }
     }
-  }
-  if (!inserted) throw new RoomError(500, "Could not allocate a room code. Try again.");
+    if (!inserted) throw new RoomError(500, "Could not allocate a room code. Try again.");
 
-  const [host] = await db
-    .insert(roomPlayers)
-    .values({
-      roomId: inserted.id,
-      accountId: tag.accountId,
-      name: input.name,
-      carId: input.carId,
-      colorIndex: input.colorIndex,
-      isHost: true,
-    })
-    .returning();
+    const [host] = await db
+      .insert(roomPlayers)
+      .values({
+        roomId: inserted.id,
+        accountId: tag.accountId,
+        name: input.name,
+        carId: input.carId,
+        colorIndex: input.colorIndex,
+        isHost: true,
+      })
+      .returning();
 
-  return {
-    code: inserted.code,
-    playerId: host.id,
-    token: host.token,
-    state: await freshState(inserted.code),
-  };
+    return {
+      code: inserted.code,
+      playerId: host.id,
+      token: host.token,
+      state: await freshState(db, inserted.code),
+    };
+  });
 }
 
 // ── Join ────────────────────────────────────────────────────────────────────
@@ -384,40 +397,76 @@ export async function joinRoom(
   input: { name: string; carId: CarId; colorIndex: number },
   tag: AccountTag = NO_ACCOUNT,
 ): Promise<{ playerId: string; token: string; state: RoomStateDto }> {
+  if (!isDatabaseConfigured()) return memJoinRoom(codeRaw, input, tag);
   const code = normalizeCode(codeRaw);
 
-  const result = await db.transaction(async (tx) => {
-    const { room, players } = await lockRoom(tx, code);
-    const now = Date.now();
-    const phase = computePhase(room, now);
-    if (phase !== "lobby") {
-      throw new RoomError(409, "The grid is closed. That race is already underway.");
-    }
-    if (players.length >= room.capacity) {
-      throw new RoomError(409, "This race is full.");
-    }
-    if (players.some((p) => p.name.toLowerCase() === input.name.toLowerCase())) {
-      throw new RoomError(409, "That name is already on the grid. Try another.");
-    }
-    if (players.some((p) => p.carId === input.carId)) {
-      throw new RoomError(409, "That car is already taken. Pick another machine.");
-    }
+  return withDb(async (db) => {
+    const result = await db.transaction(async (tx) => {
+      const { room, players } = await lockRoom(tx, code);
+      const now = Date.now();
+      const phase = computePhase(room, now);
+      if (phase !== "lobby") {
+        throw new RoomError(409, "The grid is closed. That race is already underway.");
+      }
+      if (players.length >= room.capacity) {
+        throw new RoomError(409, "This race is full.");
+      }
+      if (players.some((p) => p.name.toLowerCase() === input.name.toLowerCase())) {
+        throw new RoomError(409, "That name is already on the grid. Try another.");
+      }
+      if (players.some((p) => p.carId === input.carId)) {
+        throw new RoomError(409, "That car is already taken. Pick another machine.");
+      }
 
-    const [player] = await tx
-      .insert(roomPlayers)
-      .values({
-        roomId: room.id,
-        accountId: tag.accountId,
-        name: input.name,
-        carId: input.carId,
-        colorIndex: input.colorIndex,
-        isHost: false,
-      })
-      .returning();
+      const [player] = await tx
+        .insert(roomPlayers)
+        .values({
+          roomId: room.id,
+          accountId: tag.accountId,
+          name: input.name,
+          carId: input.carId,
+          colorIndex: input.colorIndex,
+          isHost: false,
+        })
+        .returning();
 
-    // The invite link is the starting light: when the grid fills, the server
-    // arms the 3-2-1 countdown for everyone at the same absolute timestamp.
-    if (players.length + 1 >= room.capacity) {
+      // The invite link is the starting light: when the grid fills, the server
+      // arms the 3-2-1 countdown for everyone at the same absolute timestamp.
+      if (players.length + 1 >= room.capacity) {
+        const goAt = new Date(now + COUNTDOWN_LEAD_MS);
+        await tx
+          .update(rooms)
+          .set({
+            status: "countdown",
+            goAt,
+            startedAt: null,
+            finishedAt: null,
+            dnfAt: null,
+            updatedAt: new Date(now),
+          })
+          .where(eq(rooms.id, room.id));
+      }
+      return { playerId: player.id, token: player.token };
+    });
+
+    return { ...result, state: await freshState(db, code) };
+  });
+}
+
+// ── Host starts early ────────────────────────────────────────────────────────
+export async function startRoom(codeRaw: string, token: unknown): Promise<RoomStateDto> {
+  if (!isDatabaseConfigured()) return memStartRoom(codeRaw, token);
+  const code = normalizeCode(codeRaw);
+  return withDb(async (db) => {
+    await db.transaction(async (tx) => {
+      const { room, players } = await lockRoom(tx, code);
+      const me = await requirePlayerByToken(tx, room.id, token);
+      if (!me.isHost) throw new RoomError(403, "Only the host can start the race.");
+      const now = Date.now();
+      const phase = computePhase(room, now);
+      if (phase === "countdown" || phase === "racing") return;
+      if (phase === "finished") throw new RoomError(409, "That race is over. Start a rematch instead.");
+      if (players.length < MIN_PLAYERS) throw new RoomError(409, "You need at least two racers on the grid.");
       const goAt = new Date(now + COUNTDOWN_LEAD_MS);
       await tx
         .update(rooms)
@@ -430,39 +479,9 @@ export async function joinRoom(
           updatedAt: new Date(now),
         })
         .where(eq(rooms.id, room.id));
-    }
-    return { playerId: player.id, token: player.token };
+    });
+    return freshState(db, code);
   });
-
-  return { ...result, state: await freshState(code) };
-}
-
-// ── Host starts early ────────────────────────────────────────────────────────
-export async function startRoom(codeRaw: string, token: unknown): Promise<RoomStateDto> {
-  const code = normalizeCode(codeRaw);
-  await db.transaction(async (tx) => {
-    const { room, players } = await lockRoom(tx, code);
-    const me = await requirePlayerByToken(tx, room.id, token);
-    if (!me.isHost) throw new RoomError(403, "Only the host can start the race.");
-    const now = Date.now();
-    const phase = computePhase(room, now);
-    if (phase === "countdown" || phase === "racing") return;
-    if (phase === "finished") throw new RoomError(409, "That race is over. Start a rematch instead.");
-    if (players.length < MIN_PLAYERS) throw new RoomError(409, "You need at least two racers on the grid.");
-    const goAt = new Date(now + COUNTDOWN_LEAD_MS);
-    await tx
-      .update(rooms)
-      .set({
-        status: "countdown",
-        goAt,
-        startedAt: null,
-        finishedAt: null,
-        dnfAt: null,
-        updatedAt: new Date(now),
-      })
-      .where(eq(rooms.id, room.id));
-  });
-  return freshState(code);
 }
 
 // ── Progress ────────────────────────────────────────────────────────────────
@@ -471,47 +490,50 @@ export async function writeProgress(
   token: unknown,
   input: { progress: number; wpm: number; accuracy: number },
 ): Promise<{ ok: true }> {
+  if (!isDatabaseConfigured()) return memWriteProgress(codeRaw, token, input);
   const code = normalizeCode(codeRaw);
   if (!isUuid(token)) throw new RoomError(401, "Missing or invalid racer token.");
 
-  const [match] = await db
-    .select({
-      playerId: roomPlayers.id,
-      roomId: rooms.id,
-      roomStatus: rooms.status,
-      goAt: rooms.goAt,
-      textLength: sql<number>`length(${rooms.text})::int`,
-    })
-    .from(roomPlayers)
-    .innerJoin(rooms, eq(rooms.id, roomPlayers.roomId))
-    .where(sql`${rooms.code} = ${code} and ${roomPlayers.token} = ${token}`)
-    .limit(1);
-  if (!match) throw new RoomError(401, "You are not on this grid.");
+  return withDb(async (db) => {
+    const [match] = await db
+      .select({
+        playerId: roomPlayers.id,
+        roomId: rooms.id,
+        roomStatus: rooms.status,
+        goAt: rooms.goAt,
+        textLength: sql<number>`length(${rooms.text})::int`,
+      })
+      .from(roomPlayers)
+      .innerJoin(rooms, eq(rooms.id, roomPlayers.roomId))
+      .where(sql`${rooms.code} = ${code} and ${roomPlayers.token} = ${token}`)
+      .limit(1);
+    if (!match) throw new RoomError(401, "You are not on this grid.");
 
-  const now = Date.now();
-  const racing =
-    match.roomStatus === "racing" ||
-    (match.roomStatus === "countdown" && match.goAt !== null && match.goAt.getTime() - 400 <= now);
-  if (!racing) {
-    if (match.roomStatus === "finished") return { ok: true };
-    throw new RoomError(409, "The race has not started yet.");
-  }
+    const now = Date.now();
+    const racing =
+      match.roomStatus === "racing" ||
+      (match.roomStatus === "countdown" && match.goAt !== null && match.goAt.getTime() - 400 <= now);
+    if (!racing) {
+      if (match.roomStatus === "finished") return { ok: true };
+      throw new RoomError(409, "The race has not started yet.");
+    }
 
-  const progress = Math.max(0, Math.min(match.textLength, Math.trunc(Number(input.progress) || 0)));
-  const wpm = Math.max(0, Math.min(400, Math.trunc(Number(input.wpm) || 0)));
-  const accuracy = Math.max(0, Math.min(100, Math.trunc(Number(input.accuracy) || 0)));
+    const progress = Math.max(0, Math.min(match.textLength, Math.trunc(Number(input.progress) || 0)));
+    const wpm = Math.max(0, Math.min(400, Math.trunc(Number(input.wpm) || 0)));
+    const accuracy = Math.max(0, Math.min(100, Math.trunc(Number(input.accuracy) || 0)));
 
-  await db
-    .update(roomPlayers)
-    .set({
-      progress: sql`greatest(${roomPlayers.progress}, ${progress})`,
-      wpm: sql`case when ${roomPlayers.finishedAt} is null then ${wpm} else ${roomPlayers.wpm} end`,
-      accuracy: sql`case when ${roomPlayers.finishedAt} is null then ${accuracy} else ${roomPlayers.accuracy} end`,
-      lastSeenAt: new Date(now),
-    })
-    .where(eq(roomPlayers.id, match.playerId));
+    await db
+      .update(roomPlayers)
+      .set({
+        progress: sql`greatest(${roomPlayers.progress}, ${progress})`,
+        wpm: sql`case when ${roomPlayers.finishedAt} is null then ${wpm} else ${roomPlayers.wpm} end`,
+        accuracy: sql`case when ${roomPlayers.finishedAt} is null then ${accuracy} else ${roomPlayers.accuracy} end`,
+        lastSeenAt: new Date(now),
+      })
+      .where(eq(roomPlayers.id, match.playerId));
 
-  return { ok: true };
+    return { ok: true };
+  });
 }
 
 // ── Finish ──────────────────────────────────────────────────────────────────
@@ -520,130 +542,136 @@ export async function finishRoom(
   token: unknown,
   input: { wpm: number; accuracy: number },
 ): Promise<RoomStateDto> {
+  if (!isDatabaseConfigured()) return memFinishRoom(codeRaw, token, input);
   const code = normalizeCode(codeRaw);
 
-  await db.transaction(async (tx) => {
-    const { room, players } = await lockRoom(tx, code);
-    const me = await requirePlayerByToken(tx, room.id, token);
-    const now = Date.now();
-    const phase = computePhase(room, now);
-    if (phase === "lobby") throw new RoomError(409, "The race has not started yet.");
-    if (me.finishedAt) return; // idempotent retry
+  return withDb(async (db) => {
+    await db.transaction(async (tx) => {
+      const { room, players } = await lockRoom(tx, code);
+      const me = await requirePlayerByToken(tx, room.id, token);
+      const now = Date.now();
+      const phase = computePhase(room, now);
+      if (phase === "lobby") throw new RoomError(409, "The race has not started yet.");
+      if (me.finishedAt) return; // idempotent retry
 
-    const place = players.filter((p) => p.finishedAt !== null).length + 1;
-    const textLength = room.text.length;
-    const wpm = Math.max(0, Math.min(400, Math.trunc(Number(input.wpm) || 0)));
-    const accuracy = Math.max(0, Math.min(100, Math.trunc(Number(input.accuracy) || 0)));
-    const finishedAt = new Date(now);
-    const tag: AccountTag = { accountId: me.accountId, handle: me.name, avatarUrl: null };
+      const place = players.filter((p) => p.finishedAt !== null).length + 1;
+      const textLength = room.text.length;
+      const wpm = Math.max(0, Math.min(400, Math.trunc(Number(input.wpm) || 0)));
+      const accuracy = Math.max(0, Math.min(100, Math.trunc(Number(input.accuracy) || 0)));
+      const finishedAt = new Date(now);
+      const tag: AccountTag = { accountId: me.accountId, handle: me.name, avatarUrl: null };
 
-    await tx
-      .update(roomPlayers)
-      .set({
-        progress: textLength,
+      await tx
+        .update(roomPlayers)
+        .set({
+          progress: textLength,
+          wpm,
+          accuracy,
+          finishedAt,
+          place,
+          dnf: false,
+          lastSeenAt: finishedAt,
+        })
+        .where(eq(roomPlayers.id, me.id));
+
+      await insertResult(tx, {
+        tag,
+        racerName: me.name,
+        carId: me.carId,
+        colorIndex: me.colorIndex,
+        mode: "multiplayer",
+        tier: room.tier,
+        difficulty: null,
         wpm,
         accuracy,
-        finishedAt,
         place,
+        racers: players.length,
         dnf: false,
-        lastSeenAt: finishedAt,
-      })
-      .where(eq(roomPlayers.id, me.id));
+        roomCode: code,
+      });
+      await applyAccountResult(tx, tag, { wpm, accuracy, place, chars: textLength, dnf: false });
 
-    await insertResult(tx, {
-      tag,
-      racerName: me.name,
-      carId: me.carId,
-      colorIndex: me.colorIndex,
-      mode: "multiplayer",
-      tier: room.tier,
-      difficulty: null,
-      wpm,
-      accuracy,
-      place,
-      racers: players.length,
-      dnf: false,
-      roomCode: code,
+      if (players.every((p) => p.finishedAt !== null || p.id === me.id)) {
+        await tx
+          .update(rooms)
+          .set({ status: "finished", finishedAt, dnfAt: null, updatedAt: finishedAt })
+          .where(eq(rooms.id, room.id));
+      } else {
+        // First car across the line starts the clock for everybody still racing.
+        const firstFinish = players.reduce<number>(
+          (earliest, p) => (p.finishedAt ? Math.min(earliest, p.finishedAt.getTime()) : earliest),
+          now,
+        );
+        const deadline = Math.max(now, firstFinish) + DNF_AFTER_LEADER_MS;
+        await tx
+          .update(rooms)
+          .set({ dnfAt: at(deadline), updatedAt: at(now) })
+          .where(eq(rooms.id, room.id));
+      }
     });
-    await applyAccountResult(tx, tag, { wpm, accuracy, place, chars: textLength, dnf: false });
 
-    if (players.every((p) => p.finishedAt !== null || p.id === me.id)) {
-      await tx
-        .update(rooms)
-        .set({ status: "finished", finishedAt, dnfAt: null, updatedAt: finishedAt })
-        .where(eq(rooms.id, room.id));
-    } else {
-      // First car across the line starts the clock for everybody still racing.
-      const firstFinish = players.reduce<number>(
-        (earliest, p) => (p.finishedAt ? Math.min(earliest, p.finishedAt.getTime()) : earliest),
-        now,
-      );
-      const deadline = Math.max(now, firstFinish) + DNF_AFTER_LEADER_MS;
-      await tx
-        .update(rooms)
-        .set({ dnfAt: at(deadline), updatedAt: at(now) })
-        .where(eq(rooms.id, room.id));
-    }
+    return freshState(db, code);
   });
-
-  return freshState(code);
 }
 
 // ── Rematch ─────────────────────────────────────────────────────────────────
 export async function rematchRoom(codeRaw: string, token: unknown): Promise<RoomStateDto> {
+  if (!isDatabaseConfigured()) return memRematchRoom(codeRaw, token);
   const code = normalizeCode(codeRaw);
 
-  await db.transaction(async (tx) => {
-    const { room, players } = await lockRoom(tx, code);
-    const me = await requirePlayerByToken(tx, room.id, token);
-    if (!me.isHost) throw new RoomError(403, "Only the host can call a rematch.");
-    const now = Date.now();
-    const phase = computePhase(room, now);
-    if (phase === "lobby" || phase === "countdown") {
-      throw new RoomError(409, "The race has not started yet.");
-    }
-    // A rematch is allowed once every seat is resolved (finished or failed).
-    const unresolved = players.filter((p) => p.id !== me.id && p.finishedAt === null);
-    if (unresolved.length > 0) {
-      throw new RoomError(
-        409,
-        `Still waiting on ${unresolved.length} racer${unresolved.length === 1 ? "" : "s"} to cross the line.`,
-      );
-    }
+  return withDb(async (db) => {
+    await db.transaction(async (tx) => {
+      const { room, players } = await lockRoom(tx, code);
+      const me = await requirePlayerByToken(tx, room.id, token);
+      if (!me.isHost) throw new RoomError(403, "Only the host can call a rematch.");
+      const now = Date.now();
+      const phase = computePhase(room, now);
+      if (phase === "lobby" || phase === "countdown") {
+        throw new RoomError(409, "The race has not started yet.");
+      }
+      // A rematch is allowed once every seat is resolved (finished or failed).
+      const unresolved = players.filter((p) => p.id !== me.id && p.finishedAt === null);
+      if (unresolved.length > 0) {
+        throw new RoomError(
+          409,
+          `Still waiting on ${unresolved.length} racer${unresolved.length === 1 ? "" : "s"} to cross the line.`,
+        );
+      }
 
-    const text = pickText(room.tier as Tier, room.textId);
-    const goAt = new Date(now + COUNTDOWN_LEAD_MS);
+      const text = pickText(room.tier as Tier, room.textId);
+      const goAt = new Date(now + COUNTDOWN_LEAD_MS);
 
-    await tx
-      .update(roomPlayers)
-      .set({
-        progress: 0,
-        wpm: 0,
-        accuracy: 100,
-        dnf: false,
-        finishedAt: null,
-        place: null,
-        lastSeenAt: new Date(now),
-      })
-      .where(eq(roomPlayers.roomId, room.id));
+      await tx
+        .update(roomPlayers)
+        .set({
+          progress: 0,
+          wpm: 0,
+          accuracy: 100,
+          dnf: false,
+          finishedAt: null,
+          place: null,
+          lastSeenAt: new Date(now),
+        })
+        .where(eq(roomPlayers.roomId, room.id));
 
-    await tx
-      .update(rooms)
-      .set({
-        status: "countdown",
-        goAt,
-        startedAt: null,
-        finishedAt: null,
-        dnfAt: null,
-        textId: text.id,
-        text: text.text,
-        round: room.round + 1,
-        updatedAt: at(now),
-      })
-      .where(eq(rooms.id, room.id));
+      await tx
+        .update(rooms)
+        .set({
+          status: "countdown",
+          goAt,
+          startedAt: null,
+          finishedAt: null,
+          dnfAt: null,
+          textId: text.id,
+          text: text.text,
+          round: room.round + 1,
+          updatedAt: at(now),
+        })
+        .where(eq(rooms.id, room.id));
+    });
+
+    return freshState(db, code);
   });
-
-  return freshState(code);
 }
 
 // ── Solo results ────────────────────────────────────────────────────────────
@@ -663,42 +691,48 @@ export async function recordSoloResult(
   },
   tag: AccountTag = NO_ACCOUNT,
 ): Promise<void> {
+  if (!isDatabaseConfigured()) {
+    memRecordSoloResult(input, tag);
+    return;
+  }
   const wpm = Math.max(0, Math.min(400, Math.trunc(Number(input.wpm) || 0)));
   const accuracy = Math.max(0, Math.min(100, Math.trunc(Number(input.accuracy) || 0)));
   const place = Math.max(1, Math.min(MAX_PLAYERS, Math.trunc(Number(input.place) || 1)));
   const chars = Math.max(0, Math.trunc(Number(input.chars) || 0));
   const dnf = Boolean(input.dnf);
 
-  await db.insert(raceResults).values({
-    accountId: tag.accountId,
-    handle: tag.handle ?? input.name,
-    avatarUrl: tag.avatarUrl,
-    racerName: input.name,
-    carId: input.carId,
-    colorIndex: input.colorIndex,
-    mode: "solo",
-    tier: input.tier,
-    difficulty: input.difficulty,
-    wpm,
-    accuracy,
-    place,
-    racers: Math.max(2, Math.min(MAX_PLAYERS, Math.trunc(Number(input.racers) || 4))),
-    dnf,
-    roomCode: null,
-  });
+  await withDb(async (db) => {
+    await db.insert(raceResults).values({
+      accountId: tag.accountId,
+      handle: tag.handle ?? input.name,
+      avatarUrl: tag.avatarUrl,
+      racerName: input.name,
+      carId: input.carId,
+      colorIndex: input.colorIndex,
+      mode: "solo",
+      tier: input.tier,
+      difficulty: input.difficulty,
+      wpm,
+      accuracy,
+      place,
+      racers: Math.max(2, Math.min(MAX_PLAYERS, Math.trunc(Number(input.racers) || 4))),
+      dnf,
+      roomCode: null,
+    });
 
-  if (tag.accountId !== null) {
-    await db
-      .update(accounts)
-      .set({
-        races: sql`${accounts.races} + 1`,
-        wins: sql`${accounts.wins} + ${place === 1 && !dnf ? 1 : 0}`,
-        bestWpm: sql`case when ${accounts.bestWpm} < ${wpm} then ${wpm} else ${accounts.bestWpm} end`,
-        bestAccuracy: sql`case when ${accounts.bestAccuracy} < ${accuracy} then ${accuracy} else ${accounts.bestAccuracy} end`,
-        metersTyped: sql`${accounts.metersTyped} + ${chars * METERS_PER_CHAR}`,
-      })
-      .where(eq(accounts.id, tag.accountId));
-  }
+    if (tag.accountId !== null) {
+      await db
+        .update(accounts)
+        .set({
+          races: sql`${accounts.races} + 1`,
+          wins: sql`${accounts.wins} + ${place === 1 && !dnf ? 1 : 0}`,
+          bestWpm: sql`case when ${accounts.bestWpm} < ${wpm} then ${wpm} else ${accounts.bestWpm} end`,
+          bestAccuracy: sql`case when ${accounts.bestAccuracy} < ${accuracy} then ${accuracy} else ${accounts.bestAccuracy} end`,
+          metersTyped: sql`${accounts.metersTyped} + ${chars * METERS_PER_CHAR}`,
+        })
+        .where(eq(accounts.id, tag.accountId));
+    }
+  });
 }
 
 /** Small helper so callers never pass a raw number into a timestamp column. */

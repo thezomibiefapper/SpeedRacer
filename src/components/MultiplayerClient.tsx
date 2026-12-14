@@ -73,21 +73,63 @@ export default function MultiplayerClient({ code }: { code: string }) {
   const linkInputRef = useRef<HTMLInputElement | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
-  identityRef.current = identity;
-  roomRef.current = room;
+  useEffect(() => {
+    identityRef.current = identity;
+    roomRef.current = room;
+  }, [identity, room]);
+
+  const applyRoomState = useCallback((data: RoomStateDto) => {
+    setRoom(data);
+
+    // Freeze the countdown start for each round: one absolute timestamp, shared
+    // by every racer through the server clock offset.
+    if (!data.goAt) {
+      setGoSignal(null);
+    } else {
+      const key = `${data.round}:${data.goAt}`;
+      setGoSignal((prev) => (prev && prev.key === key ? prev : { key, at: Date.parse(data.goAt!) + offsetRef.current }));
+    }
+
+    const taken = new Set(data.players.map((p) => p.carId));
+    if (!joinInitRef.current) {
+      joinInitRef.current = true;
+      const profile = readProfile();
+      if (profile) setJoinName(profile.name);
+      if (profile && !taken.has(profile.carId)) {
+        setJoinCarId(profile.carId);
+        setJoinColorIndex(clampColorIndex(profile.carId, profile.colorIndex));
+      } else {
+        const free = CAR_IDS.find((id) => !taken.has(id)) ?? "aventador";
+        setJoinCarId(free);
+        setJoinColorIndex(0);
+      }
+    } else if (data.phase === "lobby") {
+      // If someone else grabs our chosen car while we are still filling the form,
+      // move the selection to a free machine instead of failing at submit.
+      setJoinCarId((prev) => {
+        if (!taken.has(prev)) return prev;
+        const free = CAR_IDS.find((id) => !taken.has(id));
+        if (free) {
+          setJoinColorIndex(0);
+          return free;
+        }
+        return prev;
+      });
+    }
+  }, []);
 
   // ── stable bits ───────────────────────────────────────────────────────────
   useEffect(() => {
-    setLink(`${window.location.origin}/race/${roomCode}`);
-  }, [roomCode]);
-
-  useEffect(() => {
-    const stored = readRoomIdentity(roomCode);
-    if (stored) {
-      identityRef.current = stored;
-      setIdentity(stored);
-    }
+    const frame = window.requestAnimationFrame(() => {
+      setLink(`${window.location.origin}/race/${roomCode}`);
+      const stored = readRoomIdentity(roomCode);
+      if (stored) {
+        identityRef.current = stored;
+        setIdentity(stored);
+      }
+    });
     return () => {
+      window.cancelAnimationFrame(frame);
       if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
     };
   }, [roomCode]);
@@ -114,7 +156,7 @@ export default function MultiplayerClient({ code }: { code: string }) {
           setConnError(data?.error ?? "The grid is not answering. Retrying...");
         } else {
           offsetRef.current = data.serverNow - (t0 + t1) / 2;
-          setRoom(data);
+          applyRoomState(data);
           setConnError(null);
         }
       } catch {
@@ -132,51 +174,9 @@ export default function MultiplayerClient({ code }: { code: string }) {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [roomCode]);
+  }, [applyRoomState, roomCode]);
 
-  // Freeze the countdown start for each round: one absolute timestamp, shared
-  // by every racer through the server clock offset.
-  const goAtIso = room?.goAt ?? null;
   const goAtKey = room && room.goAt ? `${room.round}:${room.goAt}` : "";
-
-  useEffect(() => {
-    if (!goAtIso || !goAtKey) {
-      setGoSignal(null);
-      return;
-    }
-    setGoSignal((prev) => (prev && prev.key === goAtKey ? prev : { key: goAtKey, at: Date.parse(goAtIso) + offsetRef.current }));
-  }, [goAtIso, goAtKey]);
-
-  // Prefill the join form once, from last-used profile where possible.
-  useEffect(() => {
-    if (joinInitRef.current || !room) return;
-    joinInitRef.current = true;
-    const taken = new Set(room.players.map((p) => p.carId));
-    const profile = readProfile();
-    if (profile) setJoinName(profile.name);
-    if (profile && !taken.has(profile.carId)) {
-      setJoinCarId(profile.carId);
-      setJoinColorIndex(clampColorIndex(profile.carId, profile.colorIndex));
-    } else {
-      const free = CAR_IDS.find((id) => !taken.has(id)) ?? "aventador";
-      setJoinCarId(free);
-      setJoinColorIndex(0);
-    }
-  }, [room]);
-
-  // If someone else grabs our chosen car while we are still filling the form,
-  // move the selection to a free machine instead of failing at submit.
-  useEffect(() => {
-    if (!room || room.phase !== "lobby") return;
-    const taken = new Set(room.players.map((p) => p.carId));
-    if (taken.has(joinCarId)) {
-      const free = CAR_IDS.find((id) => !taken.has(id));
-      if (free) {
-        setJoinCarId(free);
-        setJoinColorIndex(0);
-      }
-    }
-  }, [room, joinCarId]);
 
   // ── derived ───────────────────────────────────────────────────────────────
   const seatedPlayer: RoomPlayerDto | null =
@@ -199,9 +199,12 @@ export default function MultiplayerClient({ code }: { code: string }) {
   // ── handlers ──────────────────────────────────────────────────────────────
   const leave = useCallback(() => router.push("/"), [router]);
 
-  const handleServerState = useCallback((state: RoomStateDto) => {
-    setRoom(state);
-  }, []);
+  const handleServerState = useCallback(
+    (state: RoomStateDto) => {
+      applyRoomState(state);
+    },
+    [applyRoomState],
+  );
 
   const copyLink = useCallback(async () => {
     if (!link) return;
@@ -270,7 +273,7 @@ export default function MultiplayerClient({ code }: { code: string }) {
       setIdentity(next);
       writeProfile({ name: clean, carId: joinCarId, colorIndex: joinColorIndex });
       offsetRef.current = data.state.serverNow - (t0 + t1) / 2;
-      setRoom(data.state);
+      applyRoomState(data.state);
     } catch {
       setJoinError("Connection problem. Give it another go.");
     } finally {
@@ -295,7 +298,7 @@ export default function MultiplayerClient({ code }: { code: string }) {
         return;
       }
       offsetRef.current = data.state.serverNow - (t0 + t1) / 2;
-      setRoom(data.state);
+      applyRoomState(data.state);
     } catch {
       setActionError("Network hiccup. Try again.");
     } finally {
@@ -320,13 +323,13 @@ export default function MultiplayerClient({ code }: { code: string }) {
         return;
       }
       offsetRef.current = data.state.serverNow - (t0 + t1) / 2;
-      setRoom(data.state);
+      applyRoomState(data.state);
     } catch {
       setActionError("Network hiccup. Try again.");
     } finally {
       setRematchPending(false);
     }
-  }, [rematchPending, roomCode]);
+  }, [applyRoomState, rematchPending, roomCode]);
 
   // ── screens ───────────────────────────────────────────────────────────────
   if (fatal) {

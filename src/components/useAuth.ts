@@ -37,6 +37,28 @@ export function notifyAuthChange(account: AuthAccount | null): void {
   listeners.forEach((fn) => fn(account));
 }
 
+async function fetchAuthMe(): Promise<{
+  account: AuthAccount | null;
+  googleConfigured: boolean;
+  stats: PersonalStats | null;
+} | null> {
+  try {
+    const response = await fetch("/api/auth/me", { cache: "no-store" });
+    const data = (await response.json()) as {
+      account?: AuthAccount | null;
+      googleConfigured?: boolean;
+      stats?: PersonalStats | null;
+    };
+    return {
+      account: data.account ?? null,
+      stats: data.stats ?? null,
+      googleConfigured: Boolean(data.googleConfigured),
+    };
+  } catch {
+    return null;
+  }
+}
+
 /** Shared auth state for every surface (header chip, modals, race HUD). */
 export function useAuth(): AuthState & {
   refresh: () => Promise<void>;
@@ -47,28 +69,33 @@ export function useAuth(): AuthState & {
   const [googleConfigured, setGoogleConfigured] = useState(false);
   const [loading, setLoading] = useState(true);
 
-  const refresh = useCallback(async () => {
-    try {
-      const response = await fetch("/api/auth/me", { cache: "no-store" });
-      const data = (await response.json()) as {
-        account?: AuthAccount | null;
-        googleConfigured?: boolean;
-        stats?: PersonalStats | null;
-      };
-      setAccount(data.account ?? null);
-      setStats(data.stats ?? null);
-      setGoogleConfigured(Boolean(data.googleConfigured));
-      notifyAuthChange(data.account ?? null);
-    } catch {
-      // stay signed out
-    } finally {
+  const applyAuth = useCallback(
+    (data: { account: AuthAccount | null; googleConfigured: boolean; stats: PersonalStats | null } | null) => {
+      if (data) {
+        setAccount(data.account);
+        setStats(data.stats);
+        setGoogleConfigured(data.googleConfigured);
+        notifyAuthChange(data.account);
+      }
       setLoading(false);
-    }
-  }, []);
+    },
+    [],
+  );
+
+  const refresh = useCallback(async () => {
+    const data = await fetchAuthMe();
+    applyAuth(data);
+  }, [applyAuth]);
 
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    let active = true;
+    void fetchAuthMe().then((data) => {
+      if (active) applyAuth(data);
+    });
+    return () => {
+      active = false;
+    };
+  }, [applyAuth]);
 
   useEffect(() => {
     const handler = () => void refresh();
@@ -94,14 +121,15 @@ export async function beginGoogleSignIn(returnTo = "/"): Promise<boolean> {
       redirect: "manual",
       cache: "no-store",
     });
+    const oauthUrl = new URL(`/api/auth/google?returnTo=${encodeURIComponent(returnTo)}`, window.location.origin).toString();
     if (response.type === "opaqueredirect") {
-      window.location.href = `/api/auth/google?returnTo=${encodeURIComponent(returnTo)}`;
+      window.location.assign(oauthUrl);
       return true;
     }
     if (response.ok) {
       const data = (await response.json()) as { configured?: boolean };
       if (data.configured === false) return false;
-      window.location.href = `/api/auth/google?returnTo=${encodeURIComponent(returnTo)}`;
+      window.location.assign(oauthUrl);
       return true;
     }
     return false;

@@ -69,30 +69,33 @@ export default function HomeClient({ board, account }: { board: BoardData; accou
   const car = CARS_BY_ID[carId] ?? CARS[0];
 
   useEffect(() => {
-    const serverBest = board.personal?.bestWpm ?? 0;
-    const serverRecent = (board.personal?.recent ?? []).filter((r) => !r.dnf).map((r) => r.wpm);
-    const merged = mergeServerSpeedStats(serverBest, serverRecent);
-    setSpeedStats(merged);
+    const frame = window.requestAnimationFrame(() => {
+      const serverBest = board.personal?.bestWpm ?? 0;
+      const serverRecent = (board.personal?.recent ?? []).filter((r) => !r.dnf).map((r) => r.wpm);
+      const merged = mergeServerSpeedStats(serverBest, serverRecent);
+      setSpeedStats(merged);
 
-    const profile = readProfile();
-    if (profile) {
-      setName(profile.name);
-      // Only equip the saved car if it is unlocked at their current best WPM
-      if (isCarUnlocked(profile.carId, merged.bestWpm)) {
-        setCarId(profile.carId);
-        setColorIndex(clampColorIndex(profile.carId, profile.colorIndex));
-        const idx = CARS.findIndex((c) => c.id === profile.carId);
-        if (idx >= 0) setSliderIndex(idx);
-      } else {
-        const unlocked = getUnlockedCars(merged.bestWpm);
-        const fallbackCar = unlocked[unlocked.length - 1]?.id ?? "gtr";
-        setCarId(fallbackCar);
-        setColorIndex(0);
+      const profile = readProfile();
+      if (profile) {
+        setName(profile.name);
+        // Only equip the saved car if it is unlocked at their current best WPM
+        if (isCarUnlocked(profile.carId, merged.bestWpm)) {
+          setCarId(profile.carId);
+          setColorIndex(clampColorIndex(profile.carId, profile.colorIndex));
+          const idx = CARS.findIndex((c) => c.id === profile.carId);
+          if (idx >= 0) setSliderIndex(idx);
+        } else {
+          const unlocked = getUnlockedCars(merged.bestWpm);
+          const fallbackCar = unlocked[unlocked.length - 1]?.id ?? "gtr";
+          setCarId(fallbackCar);
+          setColorIndex(0);
+        }
+      } else if (account) {
+        setName(account.displayName);
       }
-    } else if (account) {
-      setName(account.displayName);
-    }
-    setReady(true);
+      setReady(true);
+    });
+    return () => window.cancelAnimationFrame(frame);
   }, [account, board.personal]);
 
   useEffect(() => {
@@ -308,7 +311,7 @@ export default function HomeClient({ board, account }: { board: BoardData; accou
         <div className="relative z-10 mx-auto flex w-full max-w-7xl flex-1 flex-col justify-end px-5 pb-14 pt-6 sm:px-8 sm:pb-20">
           <div className="max-w-4xl">
             <p className="kicker animate-rise text-heat" style={{ animationDelay: "40ms" }}>
-              Night league <span className="text-white/30">//</span> Season one
+              Night league <span className="text-white/30">{"//"}</span> Season one
             </p>
             <h1 className="animate-rise mt-4 font-brand font-bold uppercase leading-[0.84]" style={{ animationDelay: "110ms" }}>
               <span className="block text-[clamp(3.2rem,10.5vw,8.6rem)] text-white">Type fast.</span>
