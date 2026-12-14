@@ -1,8 +1,22 @@
 import { CARS, clampColorIndex, isCarId, type CarId } from "./cars";
-import { identityKey, type Identity } from "./race-core";
+import {
+  identityKey,
+  isDifficultyId,
+  isRivalCount,
+  type DifficultyId,
+  type Identity,
+  type RivalCount,
+} from "./race-core";
 
 /** Last-used racer identity for prefilling forms. */
 export type PlayerProfile = { name: string; carId: CarId; colorIndex: number };
+
+export type SoloPaceMode = "adaptive" | DifficultyId;
+
+export type SoloSettings = {
+  paceMode: SoloPaceMode;
+  rivals: RivalCount;
+};
 
 export type PlayerSpeedStats = {
   bestWpm: number;
@@ -13,6 +27,7 @@ export type PlayerSpeedStats = {
 
 const PROFILE_KEY = "sr:profile";
 const SPEED_STATS_KEY = "sr:speed-stats";
+const SOLO_SETTINGS_KEY = "sr:solo-settings";
 
 function storage(kind: "local" | "session"): Storage | null {
   if (typeof window === "undefined") return null;
@@ -20,6 +35,32 @@ function storage(kind: "local" | "session"): Storage | null {
     return kind === "local" ? window.localStorage : window.sessionStorage;
   } catch {
     return null;
+  }
+}
+
+export function readSoloSettings(): SoloSettings {
+  const store = storage("local");
+  if (!store) return { paceMode: "adaptive", rivals: 3 };
+  try {
+    const raw = store.getItem(SOLO_SETTINGS_KEY);
+    if (!raw) return { paceMode: "adaptive", rivals: 3 };
+    const data = JSON.parse(raw) as Partial<SoloSettings>;
+    const paceMode: SoloPaceMode =
+      data.paceMode === "adaptive" || isDifficultyId(data.paceMode) ? data.paceMode : "adaptive";
+    const rivals: RivalCount = isRivalCount(data.rivals) ? data.rivals : 3;
+    return { paceMode, rivals };
+  } catch {
+    return { paceMode: "adaptive", rivals: 3 };
+  }
+}
+
+export function writeSoloSettings(settings: SoloSettings): void {
+  const store = storage("local");
+  if (!store) return;
+  try {
+    store.setItem(SOLO_SETTINGS_KEY, JSON.stringify(settings));
+  } catch {
+    // ignore storage errors
   }
 }
 

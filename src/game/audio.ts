@@ -19,18 +19,30 @@ export type EngineState = {
 };
 
 const GEAR_COUNT = 6;
-const BPM = 132;
+const BPM = 134;
 const BEAT = 60 / BPM;
 const STEP = BEAT / 4;
 
-// A minor pentatonic, low to high.
-const BASS_NOTES = [55.0, 65.41, 73.42, 82.41, 98.0];
-const ARP_NOTES = [220.0, 261.63, 293.66, 329.63, 392.0, 440.0, 523.25];
-const CHORDS = [
-  [110.0, 130.81, 164.81],
-  [98.0, 116.54, 146.83],
-  [87.31, 110.0, 130.81],
-  [98.0, 123.47, 146.83],
+// Dark F# Phrygian Brazilian Phonk / Drift Phonk scale
+const PHONK_BASS_BARS = [46.25, 49.0, 41.2, 36.71]; // F#1, G1, E1, D1
+const COWBELL_NOTES = [
+  369.99, // 0: F#4
+  392.0,  // 1: G4
+  440.0,  // 2: A4
+  493.88, // 3: B4
+  554.37, // 4: C#5
+  587.33, // 5: D5
+  659.25, // 6: E5
+  739.99, // 7: F#5
+];
+// 32-step (2-bar) hypnotic Brazilian phonk cowbell riff (-1 = rest)
+const COWBELL_PATTERN_A = [
+  0, -1, 0, 1, -1, 0, 4, -1, 3, -1, 1, 0, -1, 4, 5, 4,
+  0, -1, 0, 1, -1, 0, 7, -1, 5, -1, 4, 3, -1, 1, 0, -1,
+];
+const COWBELL_PATTERN_B = [
+  4, -1, 5, 4, -1, 3, 1, -1, 0, -1, 1, 4, -1, 5, 7, 5,
+  4, -1, 3, 1, -1, 0, 4, -1, 3, -1, 1, 0, -1, 1, 0, -1,
 ];
 
 type EngineVoices = {
@@ -78,6 +90,7 @@ export class RaceAudio {
   private master: GainNode | null = null;
   private engineBus: GainNode | null = null;
   private musicBus: GainNode | null = null;
+  private musicDrive: WaveShaperNode | null = null;
   private crowdBus: GainNode | null = null;
   private voices: EngineVoices | null = null;
   private noise: AudioBuffer | null = null;
@@ -200,7 +213,21 @@ export class RaceAudio {
 
     this.musicBus = ctx.createGain();
     this.musicBus.gain.value = 0;
-    this.musicBus.connect(master);
+
+    // Warm club low-end boost + gentle saturation so Brazilian Phonk kicks & cowbells slam cleanly
+    const musicLow = ctx.createBiquadFilter();
+    musicLow.type = "lowshelf";
+    musicLow.frequency.value = 85;
+    musicLow.gain.value = 4.5;
+
+    const musicDrive = ctx.createWaveShaper();
+    musicDrive.curve = shaperCurve(12);
+    musicDrive.oversample = "2x";
+    this.musicDrive = musicDrive;
+
+    this.musicBus.connect(musicLow);
+    musicLow.connect(musicDrive);
+    musicDrive.connect(master);
 
     this.crowdBus = ctx.createGain();
     this.crowdBus.gain.value = 1;
@@ -374,11 +401,15 @@ export class RaceAudio {
     const smooth = force ? 0.02 : 0.08;
     const speed01 = Math.max(0, Math.min(1, state.speed01));
 
+    // When the car isn't moving (typing paused/slowed to nil, idle, countdown, or finished),
+    // smoothly silence the engine completely so there is zero stationary noise.
+    const isMoving = state.phase === "racing" && speed01 > 0.025;
+    const motionFade = isMoving ? Math.max(0, Math.min(1, (speed01 - 0.025) / 0.14)) : 0;
+
     const gear = Math.max(1, Math.min(GEAR_COUNT, state.gear));
     const span = speed01 * GEAR_COUNT;
     const rev = span - Math.floor(span);
-    const rpm01 =
-      state.phase === "racing" ? 0.18 + rev * 0.82 : state.phase === "countdown" ? 0.13 + rev * 0.05 : 0.06;
+    const rpm01 = isMoving ? 0.16 + rev * 0.84 : 0.04;
     const baseHz = 44 + rpm01 * 176;
     const ratios = [1, 2, 1.005, 3, 0.5];
 
@@ -387,28 +418,22 @@ export class RaceAudio {
     }
     v.sub.frequency.setTargetAtTime(baseHz * 0.5, now, smooth);
     v.whine.frequency.setTargetAtTime(680 + rpm01 * 2800, now, smooth);
-    v.whineGain.gain.setTargetAtTime(state.phase === "racing" ? rpm01 * rpm01 * 0.075 : 0, now, 0.12);
-    v.tone.frequency.setTargetAtTime(600 + rpm01 * 5400, now, smooth);
-    v.intakeGain.gain.setTargetAtTime(0.02 + rpm01 * 0.1, now, 0.12);
-    v.intakeFilter.frequency.setTargetAtTime(900 + rpm01 * 2600, now, 0.14);
-    v.windGain.gain.setTargetAtTime(Math.pow(speed01, 1.7) * 0.12, now, 0.2);
-    v.windFilter.frequency.setTargetAtTime(700 + speed01 * 1900, now, 0.2);
+    v.whineGain.gain.setTargetAtTime(motionFade * rpm01 * rpm01 * 0.06, now, 0.08);
+    v.tone.frequency.setTargetAtTime(520 + rpm01 * 5200, now, smooth);
+    v.intakeGain.gain.setTargetAtTime(motionFade * (0.015 + rpm01 * 0.085), now, 0.08);
+    v.intakeFilter.frequency.setTargetAtTime(900 + rpm01 * 2600, now, 0.12);
+    v.windGain.gain.setTargetAtTime(motionFade * Math.pow(speed01, 1.7) * 0.1, now, 0.14);
+    v.windFilter.frequency.setTargetAtTime(700 + speed01 * 1900, now, 0.16);
 
-    const busLevel =
-      state.phase === "idle"
-        ? 0
-        : state.phase === "countdown"
-          ? 0.17
-          : state.phase === "finished"
-            ? 0
-            : 0.3 + speed01 * 0.36;
-    this.engineBus?.gain.setTargetAtTime(this.sfxOn ? busLevel : 0, now, state.phase === "finished" ? 0.25 : 0.16);
+    const busLevel = isMoving ? motionFade * (0.14 + speed01 * 0.34) : 0;
+    const fadeTc = isMoving ? 0.1 : 0.07;
+    this.engineBus?.gain.setTargetAtTime(this.sfxOn ? busLevel : 0, now, fadeTc);
 
-    if (state.boosting && now - this.lastBoost > 1.2) {
+    if (isMoving && state.boosting && now - this.lastBoost > 1.2) {
       this.lastBoost = now;
       this.boost();
     }
-    if (state.phase === "racing" && gear !== this.lastGear) {
+    if (isMoving && speed01 > 0.09 && gear !== this.lastGear) {
       const up = gear > this.lastGear;
       this.lastGear = gear;
       this.playShift(up);
@@ -470,6 +495,7 @@ export class RaceAudio {
     this.master = null;
     this.engineBus = null;
     this.musicBus = null;
+    this.musicDrive = null;
     this.crowdBus = null;
     this.noise = null;
     if (ctx) window.setTimeout(() => void ctx.close().catch(() => undefined), 200);
@@ -533,7 +559,7 @@ export class RaceAudio {
     this.blip(600, 0.55, "square", 0.14, 300);
     this.burst(0.5, 320, 0.16, "lowpass");
     this.startMusic();
-    if (this.voices) this.apply({ ...this.lastState, speed01: Math.max(0.24, this.lastState.speed01), phase: "racing" }, true);
+    if (this.voices) this.apply({ ...this.lastState, phase: "racing" }, true);
   }
 
   private playShift(up: boolean): void {
@@ -705,7 +731,7 @@ export class RaceAudio {
     window.setTimeout(() => this.groan(), 240);
   }
 
-  // ── procedural race music ─────────────────────────────────────────────────
+  // ── procedural Brazilian Phonk / Club Boom-Boom music ─────────────────────
   startMusic(): void {
     if (!this.musicOn || this.musicRunning || this.unavailable) return;
     try {
@@ -715,11 +741,11 @@ export class RaceAudio {
       if (ctx.state === "suspended") void ctx.resume();
       this.musicRunning = true;
       this.musicStep = 0;
-      this.musicNextTime = ctx.currentTime + 0.08;
+      this.musicNextTime = ctx.currentTime + 0.05;
       this.musicBus.gain.cancelScheduledValues(ctx.currentTime);
-      this.musicBus.gain.setTargetAtTime(0.3, ctx.currentTime, 0.4);
+      this.musicBus.gain.setTargetAtTime(0.54, ctx.currentTime, 0.22);
       if (this.musicTimer === null) {
-        this.musicTimer = window.setInterval(() => this.schedule(), 25);
+        this.musicTimer = window.setInterval(() => this.schedule(), 22);
       }
     } catch (error) {
       console.warn("[audio] music failed", error);
@@ -727,7 +753,7 @@ export class RaceAudio {
     }
   }
 
-  stopMusic(fade = 0.6): void {
+  stopMusic(fade = 0.35): void {
     const ctx = this.ctx;
     if (this.musicTimer !== null) {
       window.clearInterval(this.musicTimer);
@@ -738,7 +764,7 @@ export class RaceAudio {
     try {
       const now = ctx.currentTime;
       this.musicBus.gain.cancelScheduledValues(now);
-      this.musicBus.gain.setTargetAtTime(0, now, Math.max(0.05, fade / 3));
+      this.musicBus.gain.setTargetAtTime(0, now, Math.max(0.03, fade / 3));
     } catch {
       // ignore
     }
@@ -746,7 +772,10 @@ export class RaceAudio {
 
   private schedule(): void {
     const ctx = this.ctx;
-    if (!ctx || !this.musicRunning) return;
+    if (!ctx || !this.musicRunning || ctx.state !== "running") return;
+    if (this.musicNextTime < ctx.currentTime - 0.15) {
+      this.musicNextTime = ctx.currentTime + 0.04;
+    }
     const horizon = ctx.currentTime + 0.14;
     let guard = 0;
     while (this.musicNextTime < horizon && guard < 64) {
@@ -757,120 +786,261 @@ export class RaceAudio {
     }
   }
 
-  private note(freq: number, t: number, dur: number, type: OscillatorType, level: number, cutoff: number, dest: GainNode): void {
+  /** Heavy club boom-boom 808 kick with punchy transient and deep sub tail. */
+  private phonkKick(t: number, accent = 1): void {
     const ctx = this.ctx;
-    if (!ctx) return;
+    const bus = this.musicBus;
+    if (!ctx || !bus) return;
+
     const osc = ctx.createOscillator();
-    osc.type = type;
-    osc.frequency.setValueAtTime(freq, t);
-    const filter = ctx.createBiquadFilter();
-    filter.type = "lowpass";
-    filter.frequency.setValueAtTime(cutoff, t);
-    filter.Q.value = 5;
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.0001, t);
-    gain.gain.exponentialRampToValueAtTime(level, t + 0.012);
-    gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    osc.connect(filter);
-    filter.connect(gain);
-    gain.connect(dest);
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(175, t);
+    osc.frequency.exponentialRampToValueAtTime(52, t + 0.055);
+    osc.frequency.exponentialRampToValueAtTime(36, t + 0.24);
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(0.82 * accent, t + 0.005);
+    g.gain.exponentialRampToValueAtTime(0.32 * accent, t + 0.09);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.28);
+
+    // Subtle click punch on the beater
+    const click = ctx.createOscillator();
+    click.type = "triangle";
+    click.frequency.setValueAtTime(360, t);
+    click.frequency.exponentialRampToValueAtTime(90, t + 0.025);
+    const cg = ctx.createGain();
+    cg.gain.setValueAtTime(0.3 * accent, t);
+    cg.gain.exponentialRampToValueAtTime(0.0001, t + 0.03);
+
+    osc.connect(g);
+    g.connect(bus);
+    click.connect(cg);
+    cg.connect(bus);
+
     osc.start(t);
-    osc.stop(t + dur + 0.05);
+    osc.stop(t + 0.31);
+    click.start(t);
+    click.stop(t + 0.04);
   }
 
-  private drum(t: number, kind: "kick" | "snare" | "hat"): void {
+  /** Classic TR-808 distorted drift/Brazilian phonk metallic cowbell lead. */
+  private phonkCowbell(freq: number, t: number, dur: number, level: number): void {
     const ctx = this.ctx;
-    if (!ctx || !this.master || !this.noise) return;
-    if (kind === "kick") {
+    const bus = this.musicBus;
+    if (!ctx || !bus) return;
+
+    const osc1 = ctx.createOscillator();
+    const osc2 = ctx.createOscillator();
+    osc1.type = "square";
+    osc2.type = "square";
+    osc1.frequency.setValueAtTime(freq, t);
+    osc2.frequency.setValueAtTime(freq * 1.498, t);
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = "bandpass";
+    bp.frequency.setValueAtTime(Math.min(2800, freq * 2.4), t);
+    bp.Q.value = 2.2;
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(level, t + 0.004);
+    g.gain.exponentialRampToValueAtTime(level * 0.36, t + 0.045);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+
+    osc1.connect(bp);
+    osc2.connect(bp);
+    bp.connect(g);
+    g.connect(bus);
+
+    osc1.start(t);
+    osc2.start(t);
+    osc1.stop(t + dur + 0.03);
+    osc2.stop(t + dur + 0.03);
+  }
+
+  /** Deep slamming distorted 808 sub-bass with optional slide. */
+  private phonkBass(freq: number, t: number, dur: number, level: number, glideTo?: number): void {
+    const ctx = this.ctx;
+    const bus = this.musicBus;
+    if (!ctx || !bus) return;
+
+    const sub = ctx.createOscillator();
+    sub.type = "triangle";
+    sub.frequency.setValueAtTime(freq, t);
+    if (glideTo) sub.frequency.exponentialRampToValueAtTime(glideTo, t + dur * 0.65);
+
+    const grit = ctx.createOscillator();
+    grit.type = "sawtooth";
+    grit.frequency.setValueAtTime(freq * 2, t);
+    if (glideTo) grit.frequency.exponentialRampToValueAtTime(glideTo * 2, t + dur * 0.65);
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.setValueAtTime(240 + this.musicIntensity * 260, t);
+    lp.Q.value = 1.6;
+
+    const gritGain = ctx.createGain();
+    gritGain.gain.value = 0.28;
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(level, t + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+
+    sub.connect(lp);
+    grit.connect(gritGain);
+    gritGain.connect(lp);
+    lp.connect(g);
+    g.connect(bus);
+
+    sub.start(t);
+    grit.start(t);
+    sub.stop(t + dur + 0.04);
+    grit.stop(t + dur + 0.04);
+  }
+
+  /** Club clap / trap snare, Brazilian funk rim/tom, and tight trap hi-hat. */
+  private phonkDrum(t: number, kind: "clap" | "hat" | "openhat" | "perc"): void {
+    const ctx = this.ctx;
+    const bus = this.musicBus;
+    if (!ctx || !bus || !this.noise) return;
+
+    if (kind === "perc") {
+      // Classic Brazilian funk "tamborzao" hollow tom/rim pop
       const osc = ctx.createOscillator();
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(140, t);
-      osc.frequency.exponentialRampToValueAtTime(44, t + 0.12);
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(255, t);
+      osc.frequency.exponentialRampToValueAtTime(118, t + 0.06);
       const g = ctx.createGain();
-      g.gain.setValueAtTime(0.5, t);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.22);
+      g.gain.setValueAtTime(0.28, t);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.085);
       osc.connect(g);
-      g.connect(this.musicBus ?? this.master);
+      g.connect(bus);
       osc.start(t);
-      osc.stop(t + 0.26);
+      osc.stop(t + 0.095);
       return;
     }
+
     const src = ctx.createBufferSource();
     src.buffer = this.noise;
     const filter = ctx.createBiquadFilter();
     const g = ctx.createGain();
-    if (kind === "snare") {
+
+    if (kind === "clap") {
       filter.type = "bandpass";
-      filter.frequency.value = 1800;
-      filter.Q.value = 0.9;
-      g.gain.setValueAtTime(0.24, t);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
+      filter.frequency.value = 1650;
+      filter.Q.value = 0.85;
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.38, t + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.14, t + 0.025);
+      g.gain.linearRampToValueAtTime(0.32, t + 0.032);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.17);
+    } else if (kind === "openhat") {
+      filter.type = "highpass";
+      filter.frequency.value = 6400;
+      g.gain.setValueAtTime(0.14, t);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.13);
     } else {
       filter.type = "highpass";
-      filter.frequency.value = 7200;
-      g.gain.setValueAtTime(0.09, t);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.045);
+      filter.frequency.value = 7800;
+      g.gain.setValueAtTime(0.11, t);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.038);
     }
+
     src.connect(filter);
     filter.connect(g);
-    g.connect(this.musicBus ?? this.master);
+    g.connect(bus);
     src.start(t, Math.random(), 0.25);
-    src.stop(t + 0.3);
+    src.stop(t + 0.28);
+  }
+
+  /** Short Montagem-style vocal formant stab for high-speed club hype. */
+  private phonkChop(freq: number, t: number, level: number): void {
+    const ctx = this.ctx;
+    const bus = this.musicBus;
+    if (!ctx || !bus) return;
+
+    const osc = ctx.createOscillator();
+    osc.type = "sawtooth";
+    osc.frequency.setValueAtTime(freq, t);
+    osc.frequency.exponentialRampToValueAtTime(freq * 0.94, t + 0.09);
+
+    const formant = ctx.createBiquadFilter();
+    formant.type = "bandpass";
+    formant.frequency.setValueAtTime(980, t);
+    formant.frequency.exponentialRampToValueAtTime(1450, t + 0.07);
+    formant.Q.value = 4.2;
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(level, t + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.11);
+
+    osc.connect(formant);
+    formant.connect(g);
+    g.connect(bus);
+    osc.start(t);
+    osc.stop(t + 0.13);
   }
 
   private playStep(step: number, t: number): void {
     const ctx = this.ctx;
     const bus = this.musicBus;
     if (!ctx || !bus) return;
+
     const bar = Math.floor(step / 16) % 4;
     const s = step % 16;
+    const step32 = step % 32;
+    const phrase = Math.floor(step / 32) % 2;
     const intensity = this.musicIntensity;
-    const root = BASS_NOTES[bar % BASS_NOTES.length];
+    const root = PHONK_BASS_BARS[bar];
 
-    // drums
-    if (s % 4 === 0) this.drum(t, "kick");
-    if (s === 4 || s === 12) this.drum(t, "snare");
-    if (intensity > 0.12 && s % 2 === 1) this.drum(t, "hat");
-    if (intensity > 0.6 && s === 14) this.drum(t, "snare");
-
-    // bass: driving eighths
-    if (s % 2 === 0) {
-      const note = s % 8 === 6 ? root * 1.5 : root;
-      this.note(note, t, STEP * 1.7, "sawtooth", 0.22, 320 + intensity * 700, bus);
+    // 1. Club Boom-Boom + Brazilian Funk syncopated kick pattern
+    if (s === 0 || s === 4 || s === 8 || s === 12) {
+      this.phonkKick(t, 1.0);
+    } else if ((bar % 2 === 0 && s === 14) || (bar % 2 === 1 && (s === 6 || s === 14))) {
+      this.phonkKick(t, 0.85);
     }
 
-    // pad on the downbeat of each bar
+    // 2. Hard club clap on 2 & 4 + Brazilian tamborzao percussive bounce
+    if (s === 4 || s === 12) this.phonkDrum(t, "clap");
+    if (s === 3 || s === 6 || s === 11 || (bar === 3 && s === 15)) {
+      this.phonkDrum(t, "perc");
+    }
+
+    // 3. Driving trap hi-hats + 32nd-note trap rolls on bar turnaround
+    if (s === 2 || s === 10) {
+      this.phonkDrum(t, "openhat");
+    } else if (s % 2 === 0 || intensity > 0.15) {
+      this.phonkDrum(t, "hat");
+    }
+    if ((bar === 1 || bar === 3) && (s === 14 || s === 15)) {
+      this.phonkDrum(t + STEP * 0.5, "hat");
+    }
+
+    // 4. Slamming distorted 808 Phonk sub-bass (sidechain-spaced on offbeats & downbeats)
     if (s === 0) {
-      const chord = CHORDS[bar % CHORDS.length];
-      chord.forEach((freq, i) => {
-        this.note(freq * 2, t, BEAT * 3.4, "triangle", 0.05 + intensity * 0.03, 900 + intensity * 1400, bus);
-        void i;
-      });
+      this.phonkBass(root, t, STEP * 3.2, 0.44);
+    } else if (s === 6) {
+      this.phonkBass(root, t, STEP * 2.2, 0.4, root * 1.06);
+    } else if (s === 10) {
+      this.phonkBass(root * 1.122, t, STEP * 2.4, 0.42, root);
+    } else if (s === 14) {
+      this.phonkBass(root * 1.5, t, STEP * 1.8, 0.36);
     }
 
-    // arpeggio once you are flying
-    if (intensity > 0.3 && s % 2 === 1) {
-      const idx = (step * 3 + bar) % ARP_NOTES.length;
-      this.note(ARP_NOTES[idx], t, STEP * 1.4, "square", 0.035 + intensity * 0.05, 1800 + intensity * 3200, bus);
+    // 5. Iconic 808 Phonk Cowbell lead hook (always audible, brighter & punchier at speed)
+    const pattern = phrase === 0 ? COWBELL_PATTERN_A : COWBELL_PATTERN_B;
+    const noteIdx = pattern[step32];
+    if (noteIdx >= 0) {
+      const freq = COWBELL_NOTES[noteIdx];
+      this.phonkCowbell(freq, t, STEP * 1.65, 0.24 + intensity * 0.08);
     }
 
-    // riser every 8 bars
-    if (step % 128 === 120) {
-      const src = ctx.createBufferSource();
-      src.buffer = this.noise;
-      const hp = ctx.createBiquadFilter();
-      hp.type = "highpass";
-      hp.frequency.setValueAtTime(400, t);
-      hp.frequency.exponentialRampToValueAtTime(6000, t + BEAT * 2);
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.0001, t);
-      g.gain.exponentialRampToValueAtTime(0.1, t + BEAT * 1.8);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + BEAT * 2);
-      src.connect(hp);
-      hp.connect(g);
-      g.connect(bus);
-      src.start(t, 0, BEAT * 2.2);
-      src.stop(t + BEAT * 2.2);
+    // 6. Montagem vocal-formant chop stabs on upbeat energy
+    if ((s === 2 || s === 10 || (intensity > 0.35 && s === 14)) && bar % 2 === 1) {
+      this.phonkChop(root * 4, t, 0.11 + intensity * 0.07);
     }
   }
 }

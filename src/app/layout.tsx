@@ -1,6 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
-import { Barlow_Condensed, Chakra_Petch, Inter } from "next/font/google";
+import { Barlow_Condensed, Chakra_Petch, Plus_Jakarta_Sans } from "next/font/google";
 import { getSiteUrl } from "@/lib/site-url";
 import "./globals.css";
 
@@ -14,8 +14,9 @@ const display = Barlow_Condensed({
   preload: true,
 });
 
-const sans = Inter({
+const sans = Plus_Jakarta_Sans({
   subsets: ["latin"],
+  weight: ["400", "500", "600", "700"],
   variable: "--font-inter",
   display: "swap",
   fallback: ["system-ui", "Segoe UI", "sans-serif"],

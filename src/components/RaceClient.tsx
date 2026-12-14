@@ -14,8 +14,11 @@ import { useRouter } from "next/navigation";
 import { CARS_BY_ID, getCarColor, type CarId } from "@/lib/cars";
 import {
   BOOST_WPM_THRESHOLD,
+  DIFFICULTIES,
+  DIFFICULTY_ORDER,
   DNF_AFTER_LEADER_MS,
   METERS_PER_CHAR,
+  RIVAL_COUNTS,
   SOLO_GO_LEAD_MS,
   accuracyPct,
   buildRivals,
@@ -31,12 +34,19 @@ import {
   type Tier,
   type VisualRacerSeed,
 } from "@/lib/race-core";
-import { readSpeedStats, recordCompletedRaceWpm } from "@/lib/client-store";
+import {
+  readSoloSettings,
+  readSpeedStats,
+  recordCompletedRaceWpm,
+  writeSoloSettings,
+  type SoloPaceMode,
+} from "@/lib/client-store";
 import { pickText } from "@/lib/texts";
 import { getRaceAudio } from "@/game/audio";
 import type { CameraMode } from "@/game/race-renderer";
 import { CAMERA_LABELS } from "@/game/camera-labels";
 import Logo from "./Logo";
+import RaceMinimap from "./RaceMinimap";
 import RaceScene, { type RendererHandle } from "./RaceScene";
 
 export type RaceSeatSeed = {
@@ -115,6 +125,9 @@ type RaceClientProps = {
   playerToken?: string;
   isHost?: boolean;
   rematchPending?: boolean;
+  soloPaceMode?: SoloPaceMode;
+  soloRivalCount?: RivalCount;
+  onSoloSettingsChange?: (paceMode: SoloPaceMode, rivals: RivalCount) => void;
   onRematch?: () => void | Promise<void>;
   onServerState?: (state: RoomStateDto) => void;
   onRaceAgain?: () => void;
@@ -309,6 +322,9 @@ export default function RaceClient({
   playerToken,
   isHost = false,
   rematchPending = false,
+  soloPaceMode = "adaptive",
+  soloRivalCount = 3,
+  onSoloSettingsChange,
   onRematch,
   onServerState,
   onRaceAgain,
@@ -359,6 +375,7 @@ export default function RaceClient({
   const [focusMode, setFocusMode] = useState(false);
   const [isFull, setIsFull] = useState(false);
   const [cameraMode, setCameraMode] = useState<CameraMode>("chase");
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [newlyUnlockedCars, setNewlyUnlockedCars] = useState<CarId[]>([]);
   const [updatedNearbyAvg, setUpdatedNearbyAvg] = useState<number | null>(null);
   const [hud, setHud] = useState<HudSnapshot>(() => buildHud({ now: 0, seats: boot.seats, goAt: null, dnfAt: null, total, showResults: false }));
@@ -376,6 +393,7 @@ export default function RaceClient({
   const rendererRef = useRef<RendererHandle | null>(null);
   const tickRef = useRef<() => void>(() => undefined);
   const sendRef = useRef({ lastProgress: -1, lastAt: 0, inFlight: false });
+  const recentKeysRef = useRef<number[]>([]);
   const musicOnRef = useRef(musicOn);
 
   useEffect(() => {
@@ -564,6 +582,8 @@ export default function RaceClient({
       a.startEngine();
       if (musicOnRef.current) a.startMusic();
     };
+    // Start immediately if browser carried user activation from homepage navigation
+    arm();
     window.addEventListener("keydown", arm, { once: true });
     window.addEventListener("pointerdown", arm, { once: true });
     return () => {
@@ -720,15 +740,30 @@ export default function RaceClient({
           }
         }
 
-        // Engine audio only while the race is actually live. This is what kept
-        // the revs stuck over the leaderboard before.
+        // Engine audio tracks REAL live typing motion so the car goes completely
+        // silent whenever typing slows to a halt or stops.
         const stillRacing = me !== undefined && me.finishedAt === null && !show;
         if (stillRacing && !captureMode) {
+          const perfNow = performance.now();
+          const recent = recentKeysRef.current;
+          while (recent.length > 0 && perfNow - recent[0] > 1400) recent.shift();
+
+          const lastKeyAt = viewRef.current.playerKeyAt ?? 0;
+          const sinceKey = lastKeyAt > 0 ? perfNow - lastKeyAt : Number.POSITIVE_INFINITY;
+          let liveSpeed01 = 0;
+
+          if (matchedRef.current > 0 && sinceKey < 950) {
+            const throttleFade = sinceKey <= 300 ? 1 : Math.max(0, 1 - (sinceKey - 300) / 650);
+            const recentWpm = (recent.length / 5) * (60 / 1.4);
+            const effectiveWpm = Math.max(recentWpm, me.wpm * 0.45) * throttleFade;
+            liveSpeed01 = Math.max(0, Math.min(1, effectiveWpm / 100));
+          }
+
           a.update({
-            speed01: Math.max(0, Math.min(1, me.wpm / 100)),
-            gear: Math.max(1, Math.min(6, Math.floor(me.wpm / 17) + 1)),
+            speed01: liveSpeed01,
+            gear: Math.max(1, Math.min(6, Math.floor((liveSpeed01 * 100) / 17) + 1)),
             phase: "racing",
-            boosting: me.wpm >= BOOST_WPM_THRESHOLD,
+            boosting: liveSpeed01 >= BOOST_WPM_THRESHOLD / 100,
           });
         }
 
@@ -884,7 +919,9 @@ export default function RaceClient({
           keysRef.current.correct += 1;
           keysRef.current.total += 1;
           setTyped(next);
-          viewRef.current.playerKeyAt = performance.now();
+          const keyPerf = performance.now();
+          viewRef.current.playerKeyAt = keyPerf;
+          recentKeysRef.current.push(keyPerf);
           a.keystroke();
           if (matchedRef.current >= total) {
             me.progress = matchedRef.current;
@@ -1046,19 +1083,7 @@ export default function RaceClient({
             <ProgressRail standings={hud.standings} accentFor={accentFor} />
           </div>
 
-          <div className="pointer-events-auto order-2 ml-auto flex items-center gap-1.5 sm:gap-2 md:order-3">
-            <IconToggle label={`Sound ${sfxOn ? "on" : "off"} (N)`} active={sfxOn} onClick={toggleSfx}>
-              {sfxOn ? <SoundOn /> : <SoundOff />}
-            </IconToggle>
-            <IconToggle label={`Music ${musicOn ? "on" : "off"} (M)`} active={musicOn} onClick={toggleMusic}>
-              <Note />
-            </IconToggle>
-            <IconToggle label={`Camera: ${CAMERA_LABELS[cameraMode]} (C)`} active onClick={cycleCamera} wide>
-              <span className="text-[9px] font-bold uppercase tracking-[0.14em]">{CAMERA_LABELS[cameraMode]}</span>
-            </IconToggle>
-            <IconToggle label={`Full screen (F)`} active={isFull} onClick={() => void toggleFull()}>
-              <Expand />
-            </IconToggle>
+          <div className="pointer-events-auto relative order-2 ml-auto flex items-center gap-1.5 sm:gap-2 md:order-3">
             <div className="hidden text-right lg:block">
               <p className="text-[9px] font-semibold uppercase tracking-[0.22em] text-white/45">Position</p>
               <p className="font-brand text-2xl font-bold leading-none text-white">
@@ -1066,21 +1091,159 @@ export default function RaceClient({
                 <span className="ml-0.5 text-sm text-white/45">/{hud.standings.length}</span>
               </p>
             </div>
-            <div className="rounded-xl border border-white/10 bg-black/45 px-3 py-1.5 text-right backdrop-blur-md">
+            <div className="rounded-xl border border-white/10 bg-black/50 px-3 py-1.5 text-right backdrop-blur-md">
               <p className="text-[9px] font-semibold uppercase tracking-[0.22em] text-white/45">Time</p>
               <p className="font-brand text-2xl font-bold leading-none tabular-nums text-ice sm:text-3xl">{formatRaceTime(hud.elapsedMs)}</p>
             </div>
+            <IconToggle label={`Camera: ${CAMERA_LABELS[cameraMode]} (C)`} active onClick={cycleCamera} wide>
+              <span className="text-[10px] font-bold uppercase tracking-[0.14em]">{CAMERA_LABELS[cameraMode]}</span>
+            </IconToggle>
+            <IconToggle
+              label={musicOn ? "Mute Phonk Music (M)" : "Unmute Phonk Music (M)"}
+              active={musicOn}
+              onClick={toggleMusic}
+            >
+              {musicOn ? <Note /> : <NoteMuted />}
+            </IconToggle>
+            <IconToggle
+              label="Race settings"
+              active={settingsOpen}
+              onClick={() => setSettingsOpen((prev) => !prev)}
+            >
+              <GearIcon />
+            </IconToggle>
             <button
               type="button"
               onClick={() => callbacksRef.current.onLeave()}
-              className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/10 bg-black/45 text-white/65 backdrop-blur-md transition hover:border-heat/60 hover:text-white sm:h-10 sm:w-auto sm:px-3.5"
+              className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/10 bg-black/50 text-white/70 backdrop-blur-md transition hover:border-heat/60 hover:text-white sm:h-10 sm:w-auto sm:px-3.5"
               aria-label="Leave race"
             >
-              <span className="hidden text-[10px] font-bold uppercase tracking-[0.2em] sm:inline">Leave</span>
+              <span className="hidden text-[10px] font-bold uppercase tracking-[0.2em] sm:inline">Exit</span>
               <svg viewBox="0 0 24 24" className="h-4 w-4 sm:ml-1.5" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
                 <path d="M6 6l12 12M18 6L6 18" strokeLinecap="round" />
               </svg>
             </button>
+
+            {settingsOpen ? (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="panel-solid animate-pop absolute right-0 top-12 z-40 w-72 rounded-2xl border border-white/12 p-4 shadow-[0_24px_70px_-16px_rgba(0,0,0,0.92)]"
+              >
+                <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
+                  <p className="font-brand text-sm font-bold uppercase tracking-[0.14em] text-white">Settings</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSettingsOpen(false);
+                      focusInput();
+                    }}
+                    className="text-[10px] font-semibold uppercase tracking-[0.16em] text-white/50 hover:text-white"
+                  >
+                    Close
+                  </button>
+                </div>
+
+                {/* Audio & Display toggles */}
+                <div className="mt-3 grid grid-cols-3 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={toggleSfx}
+                    className={`flex flex-col items-center gap-1 rounded-xl border px-2 py-2 text-[9px] font-bold uppercase tracking-[0.12em] transition ${
+                      sfxOn ? "border-heat/60 bg-heat/15 text-white" : "border-white/10 bg-black/40 text-white/45"
+                    }`}
+                  >
+                    {sfxOn ? <SoundOn /> : <SoundOff />}
+                    <span>SFX</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={toggleMusic}
+                    className={`flex flex-col items-center gap-1 rounded-xl border px-2 py-2 text-[9px] font-bold uppercase tracking-[0.12em] transition ${
+                      musicOn ? "border-heat/60 bg-heat/15 text-white" : "border-white/10 bg-black/40 text-white/45"
+                    }`}
+                  >
+                    <Note />
+                    <span>Music</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void toggleFull()}
+                    className={`flex flex-col items-center gap-1 rounded-xl border px-2 py-2 text-[9px] font-bold uppercase tracking-[0.12em] transition ${
+                      isFull ? "border-ice/60 bg-ice/15 text-white" : "border-white/10 bg-black/40 text-white/45"
+                    }`}
+                  >
+                    <Expand />
+                    <span>Full</span>
+                  </button>
+                </div>
+
+                {mode === "solo" && onSoloSettingsChange ? (
+                  <div className="mt-3.5 space-y-3 border-t border-white/10 pt-3">
+                    <div>
+                      <p className="text-[9px] font-semibold uppercase tracking-[0.2em] text-white/45">AI Opponent Pace</p>
+                      <div className="mt-1.5 grid grid-cols-5 gap-1 rounded-xl border border-white/10 bg-black/40 p-1">
+                        {(["adaptive", ...DIFFICULTY_ORDER] as SoloPaceMode[]).map((opt) => {
+                          const active = soloPaceMode === opt;
+                          const short = opt === "adaptive" ? "Auto" : opt === "contender" ? "Med" : DIFFICULTIES[opt].label.slice(0, 4);
+                          return (
+                            <button
+                              key={opt}
+                              type="button"
+                              onClick={() => {
+                                onSoloSettingsChange(opt, soloRivalCount);
+                                setSettingsOpen(false);
+                              }}
+                              className={`rounded-lg py-1.5 text-[9px] font-bold uppercase tracking-[0.06em] transition ${
+                                active ? "bg-heat text-black" : "text-white/55 hover:bg-white/10 hover:text-white"
+                              }`}
+                            >
+                              {short}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div>
+                      <p className="text-[9px] font-semibold uppercase tracking-[0.2em] text-white/45">Opponents</p>
+                      <div className="mt-1.5 grid grid-cols-2 gap-1.5 rounded-xl border border-white/10 bg-black/40 p-1">
+                        {RIVAL_COUNTS.map((cnt) => {
+                          const active = soloRivalCount === cnt;
+                          return (
+                            <button
+                              key={cnt}
+                              type="button"
+                              onClick={() => {
+                                onSoloSettingsChange(soloPaceMode, cnt);
+                                setSettingsOpen(false);
+                              }}
+                              className={`rounded-lg py-1.5 text-[10px] font-bold uppercase tracking-[0.1em] transition ${
+                                active ? "bg-ice text-black" : "text-white/55 hover:bg-white/10 hover:text-white"
+                              }`}
+                            >
+                              {cnt === 1 ? "1v1 Duel" : "3 Rivals"}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {onRaceAgain ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSettingsOpen(false);
+                          onRaceAgain();
+                        }}
+                        className="btn btn-ghost btn-sm btn-block"
+                      >
+                        New Quote & Restart
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
           </div>
         </header>
 
@@ -1114,6 +1277,14 @@ export default function RaceClient({
               </div>
             ))}
           </aside>
+
+          <div className="absolute bottom-1 left-0 hidden sm:block">
+            <RaceMinimap
+              racers={visualRacers}
+              getViewState={getViewState}
+              raceDistance={total * METERS_PER_CHAR}
+            />
+          </div>
 
           <div className="absolute bottom-1 right-0 hidden lg:block">
             <Speedometer speed={speedKmh} max={336} gear={gear} wpm={hud.playerWpm} boosting={boosting} />
@@ -1356,6 +1527,17 @@ function Note() {
       <path d="M9 18V6l10-2v12" />
       <circle cx="6.5" cy="18" r="2.5" />
       <circle cx="16.5" cy="16" r="2.5" />
+    </svg>
+  );
+}
+
+function NoteMuted() {
+  return (
+    <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M9 18V9.5M9 6l10-2v9.5" />
+      <circle cx="6.5" cy="18" r="2.5" />
+      <path d="M14.3 15.1a2.5 2.5 0 003.9 2.7" />
+      <path d="M3 3l18 18" />
     </svg>
   );
 }
@@ -1640,6 +1822,15 @@ function ResultsPanel({
   );
 }
 
+function GearIcon() {
+  return (
+    <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="3" />
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+    </svg>
+  );
+}
+
 // ── solo wrapper ────────────────────────────────────────────────────────────
 export function SoloRace({
   seats,
@@ -1660,55 +1851,32 @@ export function SoloRace({
 }) {
   const router = useRouter();
   const [run, setRun] = useState(0);
+  const [paceMode, setPaceMode] = useState<SoloPaceMode>(adaptive ? "adaptive" : difficulty);
+  const [rivals, setRivals] = useState<RivalCount>(rivalCount);
   const [race, setRace] = useState({ text, id: textId, tier, difficulty, seats });
 
-  // On mount, if adaptive mode is active and the player already has a local
-  // nearby average speed, sync the rival speeds if no explicit targetWpm was passed.
-  useEffect(() => {
-    if (!adaptive) return;
-    const frame = window.requestAnimationFrame(() => {
-      const urlParams = new URLSearchParams(window.location.search);
-      if (urlParams.has("targetWpm") || urlParams.has("capture")) return;
-      const stats = readSpeedStats();
-      if (stats.nearbyAvgWpm <= 0) return;
-      const pace = resolveAdaptivePace(stats.nearbyAvgWpm);
-      const me = seats[0];
+  const buildSoloRun = useCallback(
+    (nextPace: SoloPaceMode, nextRivals: RivalCount, excludeId: string | null) => {
+      const me = race.seats[0] ?? seats[0];
       if (!me) return;
-      const bots = buildRivals(rivalCount, pace.difficulty, me.carId, pace.targetWpm);
-      setRace((prev) => ({
-        ...prev,
-        difficulty: pace.difficulty,
-        seats: [
-          me,
-          ...bots.map((bot) => ({
-            id: bot.id,
-            name: bot.name,
-            carId: bot.carId,
-            colorIndex: bot.colorIndex,
-            isBot: true,
-            botWpm: bot.botWpm,
-            botAccuracy: bot.accuracy,
-          })),
-        ],
-      }));
-      setRun((v) => v + 1);
-    });
-    return () => window.cancelAnimationFrame(frame);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const raceAgain = useCallback(() => {
-    const me = race.seats[0];
-    if (adaptive && me) {
-      const stats = readSpeedStats();
-      const pace = resolveAdaptivePace(stats.nearbyAvgWpm);
-      const nextText = pickText(pace.tier, race.id);
-      const bots = buildRivals(rivalCount, pace.difficulty, me.carId, pace.targetWpm);
+      const nextText = pickText(undefined, excludeId);
+      let nextDiff: DifficultyId;
+      let targetWpm: number | null;
+      if (nextPace === "adaptive") {
+        const stats = readSpeedStats();
+        const pace = resolveAdaptivePace(stats.nearbyAvgWpm);
+        nextDiff = pace.difficulty;
+        targetWpm = pace.targetWpm;
+      } else {
+        nextDiff = nextPace;
+        targetWpm = DIFFICULTIES[nextPace].wpm;
+      }
+      const bots = buildRivals(nextRivals, nextDiff, me.carId, targetWpm);
       setRace({
         text: nextText.text,
         id: nextText.id,
-        tier: pace.tier,
-        difficulty: pace.difficulty,
+        tier: nextText.tier,
+        difficulty: nextDiff,
         seats: [
           me,
           ...bots.map((bot) => ({
@@ -1722,12 +1890,45 @@ export function SoloRace({
           })),
         ],
       });
-    } else {
-      const next = pickText(race.tier, race.id);
-      setRace((prev) => ({ ...prev, text: next.text, id: next.id }));
-    }
-    setRun((v) => v + 1);
-  }, [adaptive, race.id, race.seats, race.tier, rivalCount]);
+      setRun((v) => v + 1);
+    },
+    [race.seats, seats],
+  );
+
+  // On initial mount, draw a guaranteed fresh non-repeating quote from the
+  // client's 100-quote shuffled Reverend Insanity deck & sync adaptive pace.
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(() => {
+      const urlParams = new URLSearchParams(window.location.search);
+      if (urlParams.has("capture")) return;
+      const saved = readSoloSettings();
+      const effectivePace: SoloPaceMode = urlParams.has("adaptive")
+        ? adaptive
+          ? "adaptive"
+          : difficulty
+        : saved.paceMode;
+      const effectiveRivals: RivalCount = urlParams.has("rivals") ? rivalCount : saved.rivals;
+      setPaceMode(effectivePace);
+      setRivals(effectiveRivals);
+      buildSoloRun(effectivePace, effectiveRivals, null);
+    });
+    return () => window.cancelAnimationFrame(frame);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleSettingsChange = useCallback(
+    (nextPace: SoloPaceMode, nextRivals: RivalCount) => {
+      setPaceMode(nextPace);
+      setRivals(nextRivals);
+      writeSoloSettings({ paceMode: nextPace, rivals: nextRivals });
+      buildSoloRun(nextPace, nextRivals, race.id);
+    },
+    [buildSoloRun, race.id],
+  );
+
+  const raceAgain = useCallback(() => {
+    buildSoloRun(paceMode, rivals, race.id);
+  }, [buildSoloRun, paceMode, race.id, rivals]);
 
   const leave = useCallback(() => router.push("/"), [router]);
 
@@ -1740,6 +1941,9 @@ export function SoloRace({
       difficulty={race.difficulty}
       seats={race.seats}
       goAtLocal={null}
+      soloPaceMode={paceMode}
+      soloRivalCount={rivals}
+      onSoloSettingsChange={handleSettingsChange}
       onRaceAgain={raceAgain}
       onLeave={leave}
     />

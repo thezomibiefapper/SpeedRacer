@@ -2,12 +2,69 @@ import * as THREE from "three";
 import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
+import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { getCar } from "@/lib/cars";
 import { METERS_PER_CHAR, type SceneViewState, type VisualRacerSeed } from "@/lib/race-core";
 import { CarAssetCache, createCarModel, type CarModel } from "./car-models";
 export type CameraMode = "chase" | "close" | "hood" | "far";
+
+/**
+ * Calibrated Need for Speed Filmic Speed-Grade ShaderPass (GPU-only).
+ * Adds subtle speed-linked peripheral chromatic edge polish, crisp shadow/highlight
+ * contrast, soft cinematic vignette, and subtle tunnel/backfire exposure reactivity.
+ */
+const NFS_GRADE_SHADER = {
+  uniforms: {
+    tDiffuse: { value: null as THREE.Texture | null },
+    uSpeed01: { value: 0 },
+    uBackfire: { value: 0 },
+    uTunnel: { value: 0 },
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform float uSpeed01;
+    uniform float uBackfire;
+    uniform float uTunnel;
+    varying vec2 vUv;
+
+    void main() {
+      vec2 centered = vUv - 0.5;
+      float r2 = dot(centered, centered);
+
+      // Subtle Frostbite-style radial edge dispersion only at high velocity (center stays razor-sharp)
+      float caAmt = (0.0005 + uSpeed01 * uSpeed01 * 0.0028) * smoothstep(0.06, 0.42, r2);
+      vec2 dir = centered * caAmt;
+      float r = texture2D(tDiffuse, vUv + dir).r;
+      float g = texture2D(tDiffuse, vUv).g;
+      float b = texture2D(tDiffuse, vUv - dir).b;
+      vec3 col = vec3(r, g, b);
+
+      // Subtle cool midnight shadows & crisp warm highlights (Need for Speed Heat palette balance)
+      float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      vec3 shadowTint = vec3(0.95, 0.99, 1.08);
+      vec3 highTint = mix(vec3(1.04, 1.01, 0.98), vec3(0.98, 1.03, 1.06), uTunnel);
+      col *= mix(shadowTint, highTint, smoothstep(0.08, 0.75, luma));
+
+      // Tiny warm energy pulse on gear-shift exhaust pop
+      col *= 1.0 + uBackfire * 0.045;
+
+      // Clean cinematic edge vignette
+      float vig = 1.0 - smoothstep(0.26, 0.78, r2) * (0.34 + uSpeed01 * 0.08);
+      col *= vig;
+
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `,
+};
 
 const ROAD_WIDTH = 20;
 const ROAD_HALF = ROAD_WIDTH / 2;
@@ -885,17 +942,99 @@ function buildWetReflectionStreakTexture(): THREE.CanvasTexture {
   return t;
 }
 
+/** Glazed ceramic highway tunnel wall tiles with lower curb grime & amber safety stripe. */
+function buildTunnelTileTexture(maxAniso: number): { map: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture } {
+  const W = 512;
+  const H = 512;
+  const rand = mulberry32(31415);
+  const cMap = canvasCtx(W, H);
+  const cRough = canvasCtx(W, H);
+
+  cMap.fillStyle = "#525b68";
+  cMap.fillRect(0, 0, W, H);
+  cRough.fillStyle = "rgb(95,95,95)";
+  cRough.fillRect(0, 0, W, H);
+
+  // Tiled ceramic blocks
+  const tw = 64;
+  const th = 32;
+  for (let y = 0; y < H; y += th) {
+    for (let x = 0; x < W; x += tw) {
+      const v = 78 + Math.floor(rand() * 18);
+      cMap.fillStyle = `rgb(${v},${v + 5},${v + 12})`;
+      cMap.fillRect(x + 2, y + 2, tw - 4, th - 4);
+      const r = 68 + Math.floor(rand() * 44);
+      cRough.fillStyle = `rgb(${r},${r},${r})`;
+      cRough.fillRect(x + 2, y + 2, tw - 4, th - 4);
+    }
+  }
+
+  // Dark exhaust soot on upper vault & wet grime near lower road splash zone
+  const grime = cMap.createLinearGradient(0, 0, 0, H);
+  grime.addColorStop(0, "rgba(10,12,16,0.72)");
+  grime.addColorStop(0.28, "rgba(18,22,28,0.16)");
+  grime.addColorStop(0.75, "rgba(18,22,28,0.12)");
+  grime.addColorStop(1, "rgba(8,10,14,0.82)");
+  cMap.fillStyle = grime;
+  cMap.fillRect(0, 0, W, H);
+
+  // Retroreflective amber & white tunnel clearance stripe along mid-lower wall
+  cMap.fillStyle = "#e8a234";
+  cMap.fillRect(0, H * 0.72, W, 14);
+  cMap.fillStyle = "#e2eaf4";
+  cMap.fillRect(0, H * 0.72 - 5, W, 3);
+
+  const map = new THREE.CanvasTexture(cMap.canvas);
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.anisotropy = maxAniso;
+  map.colorSpace = THREE.SRGBColorSpace;
+
+  const roughnessMap = new THREE.CanvasTexture(cRough.canvas);
+  roughnessMap.wrapS = THREE.RepeatWrapping;
+  roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.anisotropy = maxAniso;
+  return { map, roughnessMap };
+}
+
+/** High-contrast reflective highway curve chevron warning board texture. */
+function buildChevronTexture(): THREE.CanvasTexture {
+  const W = 256;
+  const H = 256;
+  const ctx = canvasCtx(W, H);
+  ctx.fillStyle = "#11141b";
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.strokeStyle = "#f4b938";
+  ctx.lineWidth = 10;
+  ctx.strokeRect(8, 8, W - 16, H - 16);
+
+  ctx.fillStyle = "#ffbe3b";
+  ctx.beginPath();
+  ctx.moveTo(64, 34);
+  ctx.lineTo(136, 34);
+  ctx.lineTo(206, 128);
+  ctx.lineTo(136, 222);
+  ctx.lineTo(64, 222);
+  ctx.lineTo(134, 128);
+  ctx.closePath();
+  ctx.fill();
+
+  const t = new THREE.CanvasTexture(ctx.canvas);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
 /**
- * Custom Midnight Urban PMREM Environment Map.
- * Creates bright overhead highway light strips, cool twilight zenith, warm
- * horizon city band, and dark ground so metallic clearcoat paint and wet
- * asphalt reflect authentic night-highway light streaks.
+ * Custom Midnight Palm City / Wangan PMREM Environment Map.
+ * Creates bright overhead highway light strips, cool twilight zenith, subtle
+ * warm-coral & ice-cyan urban reflection bands so widebody clearcoat paint
+ * and wet tarmac puddles reflect authentic Need for Speed midnight light streaks.
  */
 function buildNightCityEnvironment(renderer: THREE.WebGLRenderer): THREE.WebGLRenderTarget {
   const envScene = new THREE.Scene();
-  envScene.background = new THREE.Color(0x091020);
+  envScene.background = new THREE.Color(0x080d1d);
 
-  // Subtle twilight sky hemisphere
   const domeGeo = new THREE.SphereGeometry(40, 24, 16);
   const domeMat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
@@ -911,45 +1050,49 @@ function buildNightCityEnvironment(renderer: THREE.WebGLRenderer): THREE.WebGLRe
       varying vec3 vPos;
       void main() {
         float y = vPos.y;
-        vec3 zenith = vec3(0.04, 0.08, 0.17);
-        vec3 horizon = vec3(0.18, 0.22, 0.34);
-        vec3 cityGlow = vec3(0.42, 0.30, 0.22);
-        vec3 ground = vec3(0.03, 0.04, 0.06);
+        vec3 zenith = vec3(0.03, 0.06, 0.16);
+        vec3 horizon = vec3(0.16, 0.21, 0.36);
+        vec3 cityGlow = mix(vec3(0.55, 0.26, 0.32), vec3(0.24, 0.42, 0.56), smoothstep(-0.6, 0.6, vPos.x));
+        vec3 ground = vec3(0.025, 0.035, 0.06);
         vec3 col = y >= 0.0
-          ? mix(horizon, zenith, pow(clamp(y, 0.0, 1.0), 0.55))
-          : mix(horizon * 0.5, ground, clamp(-y * 2.5, 0.0, 1.0));
-        float band = exp(-pow((y - 0.04) * 9.0, 2.0));
-        col += cityGlow * band * 0.55;
+          ? mix(horizon, zenith, pow(clamp(y, 0.0, 1.0), 0.52))
+          : mix(horizon * 0.48, ground, clamp(-y * 2.5, 0.0, 1.0));
+        float band = exp(-pow((y - 0.045) * 8.5, 2.0));
+        col += cityGlow * band * 0.65;
         gl_FragColor = vec4(col, 1.0);
       }
     `,
   });
   envScene.add(new THREE.Mesh(domeGeo, domeMat));
 
-  // Bright overhead warm-white highway light strips (reflected smoothly along hoods & wet puddles)
-  const warmMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 1.95, 1.4) });
-  const coolMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.2, 1.55, 2.2) });
-  const stripGeo = new THREE.BoxGeometry(1.4, 0.4, 28);
+  // Overhead highway luminaire reflection strips + cool moonlight spine
+  const warmMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.7, 2.05, 1.4) });
+  const coolMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.25, 1.75, 2.6) });
+  const coralMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.9, 0.62, 0.92) });
+  const stripGeo = new THREE.BoxGeometry(1.4, 0.42, 30);
   const sLeft = new THREE.Mesh(stripGeo, warmMat);
   sLeft.position.set(-10, 12, 0);
   const sRight = new THREE.Mesh(stripGeo, warmMat);
   sRight.position.set(10, 12, 0);
-  const sTop = new THREE.Mesh(new THREE.BoxGeometry(6, 0.5, 30), coolMat);
+  const sTop = new THREE.Mesh(new THREE.BoxGeometry(6.5, 0.5, 32), coolMat);
   sTop.position.set(0, 18, 0);
   envScene.add(sLeft, sRight, sTop);
 
-  // Subtle side skyline light panels
-  const winMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.85, 0.72, 0.55) });
-  const sideGeo = new THREE.BoxGeometry(0.5, 6, 32);
-  const wL = new THREE.Mesh(sideGeo, winMat);
-  wL.position.set(-22, 4, 0);
-  const wR = new THREE.Mesh(sideGeo, winMat);
-  wR.position.set(22, 4, 0);
-  envScene.add(wL, wR);
+  // Subtle side skyline light panels (warm gold left, cool ice + subtle coral accent right)
+  const winMatL = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.05, 0.82, 0.58) });
+  const winMatR = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.62, 0.95, 1.35) });
+  const sideGeo = new THREE.BoxGeometry(0.5, 6.5, 34);
+  const wL = new THREE.Mesh(sideGeo, winMatL);
+  wL.position.set(-22, 4.5, 0);
+  const wR = new THREE.Mesh(sideGeo, winMatR);
+  wR.position.set(22, 4.5, 0);
+  const accentBar = new THREE.Mesh(new THREE.BoxGeometry(0.45, 2.2, 16), coralMat);
+  accentBar.position.set(-20, 9.2, -4);
+  envScene.add(wL, wR, accentBar);
 
   const pmrem = new THREE.PMREMGenerator(renderer);
   pmrem.compileEquirectangularShader();
-  const rt = pmrem.fromScene(envScene, 0.035);
+  const rt = pmrem.fromScene(envScene, 0.032);
   pmrem.dispose();
 
   domeGeo.dispose();
@@ -958,8 +1101,11 @@ function buildNightCityEnvironment(renderer: THREE.WebGLRenderer): THREE.WebGLRe
   sideGeo.dispose();
   warmMat.dispose();
   coolMat.dispose();
-  winMat.dispose();
+  coralMat.dispose();
+  winMatL.dispose();
+  winMatR.dispose();
   sTop.geometry.dispose();
+  accentBar.geometry.dispose();
 
   return rt;
 }
@@ -1131,6 +1277,8 @@ type CarVisual = {
   slipAngle: number;
   brakeAmount: number;
   squatKick: number;
+  gear: number;
+  backfire: number;
   lastKeySeen: number;
   /** Cached world coordinates for camera & lighting without GC. */
   worldPos: THREE.Vector3;
@@ -1167,6 +1315,7 @@ export class RaceRenderer {
   private renderer: THREE.WebGLRenderer;
   private composer: EffectComposer | null = null;
   private bloomPass: UnrealBloomPass | null = null;
+  private gradePass: ShaderPass | null = null;
   private isSoftwareGl = false;
 
   private scene: THREE.Scene;
@@ -1177,6 +1326,29 @@ export class RaceRenderer {
   private cars: CarVisual[] = [];
   private carAssets: CarAssetCache;
   private lamps: LampNode[] = [];
+
+  // Landmark s-ranges so streetlamps/trees/buildings respect bridge & tunnel clearances
+  private bridgeRange: [number, number] | null = null;
+  private tunnelRange: [number, number] | null = null;
+  private tunnelFactor = 0;
+
+  // Live shader uniforms (updated in place with zero GC)
+  private skyUniforms = { uTime: { value: 0 } };
+  private roadUniforms = {
+    uTime: { value: 0 },
+    uPlayerPos: { value: new THREE.Vector3() },
+    uPlayerForward: { value: new THREE.Vector3(0, 0, -1) },
+    uPlayerBrake: { value: 0.45 },
+    uSpeed01: { value: 0 },
+    uBackfire: { value: 0 },
+  };
+
+  // Subtle camera-space atmospheric midnight rain (NOT car trails!)
+  private rainLines: THREE.LineSegments | null = null;
+  private rainMat: THREE.LineBasicMaterial | null = null;
+  private rainPos: Float32Array | null = null;
+  private rainSeeds: Float32Array | null = null;
+  private rainCount = 0;
 
   // Dynamic lights anchored to player car
   private keyLight!: THREE.DirectionalLight;
@@ -1250,15 +1422,15 @@ export class RaceRenderer {
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.1;
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x090e1a);
-    this.scene.fog = new THREE.FogExp2(0x0a101e, 0.00215);
+    this.scene.background = new THREE.Color(0x080d1a);
+    this.scene.fog = new THREE.FogExp2(0x0a1122, 0.00205);
 
-    this.camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.25, 920);
+    this.camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.25, 960);
     this.camera.rotation.order = "YXZ";
 
     // Build track spine with elevation & banking
@@ -1266,32 +1438,48 @@ export class RaceRenderer {
     const sEnd = START_OFFSET + this.raceDist + RUNOUT;
     this.table = buildTrackTable(sStart, sEnd, 1);
 
+    // Compute iconic Need for Speed landmark stretches safely inside race distance
+    if (this.raceDist >= 420) {
+      const b0 = START_OFFSET + Math.round(Math.min(210, this.raceDist * 0.2));
+      const bLen = Math.min(180, Math.round(this.raceDist * 0.24));
+      this.bridgeRange = [b0, b0 + bLen];
+    }
+    if (this.raceDist >= 540) {
+      const t0 = START_OFFSET + Math.round(this.raceDist * 0.56);
+      const tLen = Math.min(168, Math.round(this.raceDist * 0.2));
+      this.tunnelRange = [t0, t0 + tLen];
+    }
+
     // Environment reflections & lighting
     this.envTarget = buildNightCityEnvironment(this.renderer);
     this.scene.environment = this.envTarget.texture;
     this.buildSkyAndGround();
     this.buildLighting();
 
-    // Build world: road, barriers, streetlights, gantries, bridges, cityscape
+    // Build world: wet-reflection expressway, bridge, tunnel, corner chevrons, streetlights, gantries, cityscape, palms, rain
     const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
     this.buildExpressway(sStart, sEnd, maxAniso);
+    this.buildNeedForSpeedLandmarks(maxAniso);
     this.buildStreetlights(sStart, sEnd);
     this.buildGantriesAndOverpasses(sStart, sEnd);
     this.buildCityscape(sStart, sEnd, maxAniso);
+    this.buildMidnightRain();
 
-    // Build cars with grounded suspension rigs (NO particle trails!)
+    // Build Need for Speed widebody cars with grounded suspension rigs
     this.carAssets = new CarAssetCache();
     this.buildCars();
 
-    // Post-processing on real GPUs only (calibrated bloom + ACES OutputPass)
+    // Post-processing on real GPUs only (calibrated bloom + NFS Filmic Speed-Grade + ACES OutputPass)
     if (!this.isSoftwareGl) {
       const w = Math.max(1, this.canvas.clientWidth || window.innerWidth);
       const h = Math.max(1, this.canvas.clientHeight || window.innerHeight);
       this.composer = new EffectComposer(this.renderer);
       this.composer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
       this.composer.addPass(new RenderPass(this.scene, this.camera));
-      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w / 2, h / 2), 0.36, 0.34, 0.94);
+      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w / 2, h / 2), 0.42, 0.36, 0.88);
       this.composer.addPass(this.bloomPass);
+      this.gradePass = new ShaderPass(NFS_GRADE_SHADER);
+      this.composer.addPass(this.gradePass);
       this.composer.addPass(new OutputPass());
     }
 
@@ -1319,64 +1507,114 @@ export class RaceRenderer {
     this.scheduleNext();
   }
 
+  private isInTunnel(s: number, pad = 0): boolean {
+    if (!this.tunnelRange) return false;
+    return s >= this.tunnelRange[0] - pad && s <= this.tunnelRange[1] + pad;
+  }
+
+  private isOnBridge(s: number, pad = 0): boolean {
+    if (!this.bridgeRange) return false;
+    return s >= this.bridgeRange[0] - pad && s <= this.bridgeRange[1] + pad;
+  }
+
   private trackDisposable<T extends { dispose(): void }>(d: T): T {
     this.disposables.push(d);
     return d;
   }
 
-  // ── Sky, Distant Harbor Water & Horizon ───────────────────────────────────
+  // ── Volumetric-Feel Moonlit Storm Cloud Sky & Midnight Harbor Bay ─────────
   private buildSkyAndGround(): void {
-    const skyGeo = this.trackDisposable(new THREE.SphereGeometry(780, 32, 20));
+    const skyGeo = this.trackDisposable(new THREE.SphereGeometry(820, 32, 24));
     const skyMat = this.trackDisposable(
       new THREE.ShaderMaterial({
         side: THREE.BackSide,
         depthWrite: false,
         fog: false,
-        uniforms: {},
-        vertexShader: `
+        uniforms: this.skyUniforms,
+        vertexShader: /* glsl */ `
           varying vec3 vDir;
           void main() {
             vDir = normalize(position);
             gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
           }
         `,
-        fragmentShader: `
+        fragmentShader: /* glsl */ `
+          uniform float uTime;
           varying vec3 vDir;
-          float hash(vec2 p) {
-            return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+
+          float hash2(vec2 p) {
+            return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
           }
+
+          float vnoise(vec2 p) {
+            vec2 i = floor(p);
+            vec2 f = fract(p);
+            vec2 u = f * f * (3.0 - 2.0 * f);
+            return mix(
+              mix(hash2(i), hash2(i + vec2(1.0, 0.0)), u.x),
+              mix(hash2(i + vec2(0.0, 1.0)), hash2(i + vec2(1.0, 1.0)), u.x),
+              u.y
+            );
+          }
+
+          float fbm(vec2 p) {
+            float v = 0.0;
+            float a = 0.52;
+            for (int i = 0; i < 4; i++) {
+              v += a * vnoise(p);
+              p = p * 2.04 + vec2(17.3, 9.2);
+              a *= 0.5;
+            }
+            return v;
+          }
+
           void main() {
             float y = vDir.y;
-            vec3 zenith = vec3(0.025, 0.042, 0.095);
-            vec3 midSky = vec3(0.055, 0.09, 0.175);
-            vec3 horizon = vec3(0.115, 0.145, 0.225);
-            vec3 cityHaze = vec3(0.24, 0.18, 0.16);
+            vec3 zenith = vec3(0.018, 0.032, 0.082);
+            vec3 midSky = vec3(0.052, 0.082, 0.175);
+            vec3 horizon = vec3(0.115, 0.145, 0.245);
+            vec3 palmWarm = vec3(0.32, 0.17, 0.22);
+            vec3 bayCool = vec3(0.14, 0.24, 0.36);
 
-            vec3 col = mix(horizon, midSky, smoothstep(0.0, 0.26, max(y, 0.0)));
-            col = mix(col, zenith, smoothstep(0.22, 0.78, max(y, 0.0)));
+            vec3 col = mix(horizon, midSky, smoothstep(0.0, 0.24, max(y, 0.0)));
+            col = mix(col, zenith, smoothstep(0.2, 0.78, max(y, 0.0)));
 
-            // Warm metropolitan light pollution near skyline
-            float hazeBand = exp(-pow((y - 0.018) * 11.5, 2.0));
-            col += cityHaze * hazeBand * 0.42;
+            // Rich Palm City / coastal metropolis horizon glow
+            float hazeBand = exp(-pow((y - 0.022) * 10.5, 2.0));
+            vec3 cityGlow = mix(palmWarm, bayCool, smoothstep(-0.7, 0.7, vDir.x));
+            col += cityGlow * hazeBand * 0.52;
 
-            // Subtle moonlight glow in upper left sky
-            vec3 moonDir = normalize(vec3(-0.42, 0.48, -0.77));
+            // Moon + atmospheric silver-blue halo
+            vec3 moonDir = normalize(vec3(-0.36, 0.44, -0.82));
             float moonDot = max(dot(vDir, moonDir), 0.0);
-            col += vec3(0.32, 0.44, 0.68) * pow(moonDot, 16.0) * 0.28;
-            col += vec3(0.85, 0.92, 1.0) * smoothstep(0.9992, 0.9997, moonDot) * 0.9;
+            col += vec3(0.28, 0.42, 0.68) * pow(moonDot, 12.0) * 0.34;
+            col += vec3(0.92, 0.96, 1.0) * smoothstep(0.9991, 0.99965, moonDot) * 1.1;
 
-            // Crisp sparse zenith stars
-            if (y > 0.18) {
-              vec2 grid = floor(vDir.xz / max(0.25, y) * 180.0);
-              float st = hash(grid);
-              if (st > 0.994) {
-                float bright = smoothstep(0.18, 0.55, y) * (0.3 + 0.7 * fract(st * 173.3));
-                col += vec3(0.82, 0.89, 1.0) * bright * 0.55;
+            // Layered drifting midnight storm clouds backlit by moon & underlit by city
+            if (y > 0.02) {
+              vec2 cloudUv = vDir.xz / (y + 0.18) * 1.35 + vec2(uTime * 0.008, -uTime * 0.005);
+              float c1 = fbm(cloudUv);
+              float c2 = fbm(cloudUv * 2.1 - vec2(uTime * 0.012, 0.0));
+              float density = smoothstep(0.42, 0.82, c1 * 0.72 + c2 * 0.36) * smoothstep(0.02, 0.22, y) * smoothstep(0.92, 0.3, y);
+              vec3 cloudDark = vec3(0.032, 0.045, 0.088);
+              vec3 cloudMoonRim = vec3(0.28, 0.38, 0.58) * pow(moonDot, 4.0) * 0.85;
+              vec3 cloudUnderGlow = cityGlow * exp(-y * 5.0) * 0.42;
+              vec3 cloudCol = cloudDark + cloudMoonRim + cloudUnderGlow;
+              col = mix(col, cloudCol, density * 0.78);
+
+              // Crisp zenith stars peeking between cloud breaks
+              if (y > 0.2 && density < 0.35) {
+                vec2 grid = floor(vDir.xz / max(0.25, y) * 185.0);
+                float st = hash2(grid);
+                if (st > 0.9935) {
+                  float bright = smoothstep(0.2, 0.58, y) * (1.0 - density * 2.2) * (0.35 + 0.65 * fract(st * 173.3));
+                  col += vec3(0.84, 0.91, 1.0) * bright * 0.55;
+                }
               }
             }
 
             if (y < 0.0) {
-              col = mix(horizon * 0.45, vec3(0.025, 0.035, 0.06), smoothstep(0.0, -0.2, y));
+              col = mix(horizon * 0.45, vec3(0.02, 0.032, 0.062), smoothstep(0.0, -0.2, y));
             }
             gl_FragColor = vec4(col, 1.0);
           }
@@ -1387,14 +1625,14 @@ export class RaceRenderer {
     this.skyMesh.frustumCulled = false;
     this.scene.add(this.skyMesh);
 
-    // Wide dark urban ground / coastal bay plane seated below viaduct height
-    const groundGeo = this.trackDisposable(new THREE.PlaneGeometry(7500, 7500));
+    // Wide glossy midnight coastal bay plane beneath viaduct height reflecting the skyline
+    const groundGeo = this.trackDisposable(new THREE.PlaneGeometry(7800, 7800));
     const groundMat = this.trackDisposable(
       new THREE.MeshStandardMaterial({
-        color: 0x0b101b,
-        roughness: 0.72,
-        metalness: 0.25,
-        envMapIntensity: 0.7,
+        color: 0x070d1a,
+        roughness: 0.22,
+        metalness: 0.78,
+        envMapIntensity: 1.55,
       }),
     );
     const ground = new THREE.Mesh(groundGeo, groundMat);
@@ -1520,10 +1758,89 @@ export class RaceRenderer {
         normalMap: asphaltPbr.normalMap,
         normalScale: new THREE.Vector2(0.85, 0.85),
         roughness: 1.0,
-        metalness: 0.14,
-        envMapIntensity: 1.75,
+        metalness: 0.16,
+        envMapIntensity: 1.95,
       }),
     );
+    // Custom GLSL Wet-Road Fresnel Puddle Reflections, Rain Ripples & Live Taillight Mirror
+    roadMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = this.roadUniforms.uTime;
+      shader.uniforms.uPlayerPos = this.roadUniforms.uPlayerPos;
+      shader.uniforms.uPlayerForward = this.roadUniforms.uPlayerForward;
+      shader.uniforms.uPlayerBrake = this.roadUniforms.uPlayerBrake;
+      shader.uniforms.uSpeed01 = this.roadUniforms.uSpeed01;
+      shader.uniforms.uBackfire = this.roadUniforms.uBackfire;
+
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          "#include <common>",
+          `#include <common>
+          varying vec3 vWorldPos;
+          varying vec2 vRoadUv;`,
+        )
+        .replace(
+          "#include <worldpos_vertex>",
+          `#include <worldpos_vertex>
+          vWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+          vRoadUv = uv;`,
+        );
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          "#include <common>",
+          `#include <common>
+          uniform float uTime;
+          uniform vec3 uPlayerPos;
+          uniform vec3 uPlayerForward;
+          uniform float uPlayerBrake;
+          uniform float uSpeed01;
+          uniform float uBackfire;
+          varying vec3 vWorldPos;
+          varying vec2 vRoadUv;`,
+        )
+        .replace(
+          "#include <opaque_fragment>",
+          `
+          // Physically plausible wet tarmac Fresnel reflections modulated by real puddle roughness
+          float wetness = smoothstep(0.68, 0.14, roughnessFactor);
+          vec3 viewDirW = normalize(cameraPosition - vWorldPos);
+          float fresnel = pow(1.0 - clamp(viewDirW.y, 0.0, 1.0), 3.1);
+
+          // Subtle animated raindrop micro-ripples on glassy rainwater puddles
+          float ripA = sin(vWorldPos.x * 5.8 + uTime * 4.2) * cos(vWorldPos.z * 5.4 - uTime * 3.7);
+          float ripB = sin((vWorldPos.x - vWorldPos.z) * 9.5 + uTime * 6.1);
+          float ripple = 0.86 + 0.14 * (ripA * 0.6 + ripB * 0.4);
+
+          // Shimmering skyline & streetlamp reflection ribbons along wet highway shoulders & puddles
+          float edgeMask = smoothstep(0.08, 0.44, abs(vRoadUv.x - 0.5));
+          float lampWave = 0.5 + 0.5 * sin(vRoadUv.y * 1.45);
+          vec3 skyReflCol = mix(
+            vec3(0.24, 0.34, 0.55),
+            mix(vec3(0.65, 0.42, 0.24), vec3(0.42, 0.18, 0.34), smoothstep(0.35, 0.85, fract(vRoadUv.y * 0.09))),
+            edgeMask * (0.55 + 0.45 * lampWave)
+          );
+          outgoingLight += skyReflCol * wetness * fresnel * ripple * 0.46;
+
+          // Live crimson taillight, brake-light & gear-shift backfire mirror reflection on wet road behind player
+          vec2 relXZ = vWorldPos.xz - uPlayerPos.xz;
+          vec2 fwdXZ = normalize(uPlayerForward.xz + vec2(0.00001));
+          vec2 rightXZ = vec2(-fwdXZ.y, fwdXZ.x);
+          float along = dot(relXZ, fwdXZ);
+          float across = dot(relXZ, rightXZ);
+          float behindMask = smoothstep(-0.9, -2.1, along) * exp(-max(0.0, -along - 2.0) * 0.22);
+          float tailL = exp(-pow((across + 0.78) * 1.65, 2.0));
+          float tailR = exp(-pow((across - 0.78) * 1.65, 2.0));
+          float tailStrength = (0.38 + uPlayerBrake * 0.85) * behindMask * (tailL + tailR);
+          vec3 tailRefl = vec3(1.15, 0.07, 0.12) * tailStrength * (0.24 + 0.76 * wetness) * (0.35 + 0.65 * fresnel) * ripple;
+
+          // Exhaust shift-backfire hot amber-blue tarmac flash right behind tailpipes
+          float bfMask = smoothstep(-1.4, -2.3, along) * exp(-max(0.0, -along - 2.3) * 0.55) * exp(-across * across * 1.4);
+          vec3 bfRefl = vec3(0.95, 0.55, 1.2) * uBackfire * bfMask * (0.3 + 0.7 * wetness);
+
+          outgoingLight += tailRefl + bfRefl;
+          #include <opaque_fragment>`,
+        );
+    };
     const roadMesh = new THREE.Mesh(roadGeo, roadMat);
     roadMesh.receiveShadow = true;
     this.scene.add(roadMesh);
@@ -1748,6 +2065,309 @@ export class RaceRenderer {
     this.scene.add(posts);
   }
 
+  // ── Iconic Need for Speed Landmarks: Cable-Stayed Bridge, Tiled Tunnel & Chevrons ──
+  private buildNeedForSpeedLandmarks(maxAniso: number): void {
+    const samp: TrackSample = { ...this.scratchSample };
+
+    // 1. Cable-Stayed Bay Suspension Bridge (twin 44m illuminated steel pylons + stay cables)
+    if (this.bridgeRange) {
+      const [bStart, bEnd] = this.bridgeRange;
+      const towerSList = [bStart + (bEnd - bStart) * 0.28, bStart + (bEnd - bStart) * 0.72];
+
+      const pylonMat = this.trackDisposable(
+        new THREE.MeshStandardMaterial({
+          color: 0x3b4454,
+          metalness: 0.82,
+          roughness: 0.34,
+          envMapIntensity: 1.35,
+        }),
+      );
+      const cableMat = this.trackDisposable(
+        new THREE.MeshStandardMaterial({
+          color: 0xa4b4cc,
+          metalness: 0.88,
+          roughness: 0.25,
+          envMapIntensity: 1.4,
+        }),
+      );
+      const pylonAccentMat = this.trackDisposable(
+        new THREE.MeshStandardMaterial({
+          color: 0xffe4b8,
+          emissive: new THREE.Color(0xffb866),
+          emissiveIntensity: 2.3,
+          roughness: 0.2,
+        }),
+      );
+      const beaconMat = this.trackDisposable(
+        new THREE.MeshStandardMaterial({
+          color: 0xff3b52,
+          emissive: new THREE.Color(0xff2542),
+          emissiveIntensity: 3.2,
+        }),
+      );
+
+      // Build A-frame steel pylon geometry straddling the highway
+      const pylonLat = ROAD_HALF + 2.6;
+      const pylonH = 44;
+      const pylonParts: THREE.BufferGeometry[] = [
+        // Twin leaning main legs
+        boxGeo(1.65, pylonH, 1.9, -pylonLat + 0.9, pylonH * 0.5 - 2, 0, 0, 0, -0.055),
+        boxGeo(1.65, pylonH, 1.9, pylonLat - 0.9, pylonH * 0.5 - 2, 0, 0, 0, 0.055),
+        // Upper & lower cross portals
+        boxGeo(pylonLat * 2 - 2.6, 1.8, 1.65, 0, 18.5, 0),
+        boxGeo(pylonLat * 2 - 4.4, 2.2, 1.85, 0, 34.5, 0),
+        boxGeo(pylonLat * 2 - 5.2, 1.2, 1.5, 0, 41.2, 0),
+        // Deep foundation piers down into the midnight bay
+        boxGeo(2.8, 8.5, 4.2, -pylonLat - 0.2, -4.0, 0),
+        boxGeo(2.8, 8.5, 4.2, pylonLat + 0.2, -4.0, 0),
+      ];
+      const pylonGeo = this.trackDisposable(mergeAll(pylonParts));
+
+      const accentParts: THREE.BufferGeometry[] = [
+        boxGeo(0.24, pylonH - 6, 0.24, -pylonLat + 1.55, pylonH * 0.5, 0.98, 0, 0, -0.055),
+        boxGeo(0.24, pylonH - 6, 0.24, pylonLat - 1.55, pylonH * 0.5, 0.98, 0, 0, 0.055),
+        boxGeo(pylonLat * 2 - 4.8, 0.28, 0.28, 0, 34.5, 0.98),
+      ];
+      const accentGeo = this.trackDisposable(mergeAll(accentParts));
+
+      const beaconGeo = this.trackDisposable(new THREE.BoxGeometry(0.55, 0.55, 0.55));
+
+      // Fan of diagonal suspension stay cables (built in tower local space along Z)
+      const cableParts: THREE.BufferGeometry[] = [];
+      for (const side of [-1, 1] as const) {
+        const anchorX = side * (pylonLat - 1.7);
+        const deckX = side * (ROAD_HALF + 0.8);
+        for (const dirZ of [-1, 1] as const) {
+          for (let c = 0; c < 6; c += 1) {
+            const topY = 23 + c * 3.1;
+            const deckZ = dirZ * (10 + c * 7.8);
+            const dx = deckX - anchorX;
+            const dy = 1.2 - topY;
+            const dz = deckZ;
+            const len = Math.hypot(dx, dy, dz);
+            const cyl = new THREE.CylinderGeometry(0.065, 0.065, len, 5);
+            const midX = (anchorX + deckX) * 0.5;
+            const midY = (topY + 1.2) * 0.5;
+            const midZ = deckZ * 0.5;
+            const quat = new THREE.Quaternion().setFromUnitVectors(
+              new THREE.Vector3(0, 1, 0),
+              new THREE.Vector3(dx, dy, dz).normalize(),
+            );
+            const mat4 = new THREE.Matrix4().compose(
+              new THREE.Vector3(midX, midY, midZ),
+              quat,
+              new THREE.Vector3(1, 1, 1),
+            );
+            cyl.applyMatrix4(mat4);
+            cableParts.push(cyl);
+          }
+        }
+      }
+      const cableGeo = this.trackDisposable(mergeAll(cableParts));
+
+      for (const ts of towerSList) {
+        sampleTrackInto(this.table, ts, samp);
+        const towerGrp = new THREE.Group();
+        towerGrp.position.set(samp.x, samp.y, samp.z);
+        towerGrp.rotation.order = "YXZ";
+        towerGrp.rotation.set(0, -samp.heading, 0);
+
+        towerGrp.add(new THREE.Mesh(pylonGeo, pylonMat));
+        towerGrp.add(new THREE.Mesh(accentGeo, pylonAccentMat));
+        towerGrp.add(new THREE.Mesh(cableGeo, cableMat));
+
+        for (const sx of [-(pylonLat - 2.2), pylonLat - 2.2]) {
+          const b = new THREE.Mesh(beaconGeo, beaconMat);
+          b.position.set(sx, pylonH - 1.5, 0);
+          towerGrp.add(b);
+        }
+        this.scene.add(towerGrp);
+      }
+
+      // Continuous ice-blue architectural bridge railing light strip along the suspension span
+      const railGlowMat = this.trackDisposable(
+        new THREE.MeshStandardMaterial({
+          color: 0xd8f3ff,
+          emissive: new THREE.Color(0x38d2ff),
+          emissiveIntensity: 1.9,
+          roughness: 0.2,
+        }),
+      );
+      for (const side of [-1, 1] as const) {
+        const rx = side * (ROAD_HALF + 0.52);
+        const stripProf: [number, number, number][] =
+          side === 1
+            ? [
+                [rx - 0.04, 1.3, 0],
+                [rx - 0.04, 1.42, 1],
+              ]
+            : [
+                [rx + 0.04, 1.42, 1],
+                [rx + 0.04, 1.3, 0],
+              ];
+        const stripGeo = this.buildProfileRibbon(bStart, bEnd, SEGMENT_LEN * 2, stripProf, 1 / 10);
+        this.scene.add(new THREE.Mesh(stripGeo, railGlowMat));
+      }
+    }
+
+    // 2. Tiled Coastal Expressway Tunnel with Rhythmic Overhead Linear LEDs
+    if (this.tunnelRange) {
+      const [tStart, tEnd] = this.tunnelRange;
+      const tilePbr = buildTunnelTileTexture(maxAniso);
+      this.trackDisposable(tilePbr.map);
+      this.trackDisposable(tilePbr.roughnessMap);
+
+      const tunnelWallMat = this.trackDisposable(
+        new THREE.MeshStandardMaterial({
+          map: tilePbr.map,
+          roughnessMap: tilePbr.roughnessMap,
+          roughness: 0.72,
+          metalness: 0.14,
+          envMapIntensity: 1.15,
+          side: THREE.DoubleSide,
+        }),
+      );
+      const tunnelRoofMat = this.trackDisposable(
+        new THREE.MeshStandardMaterial({
+          color: 0x1a1f28,
+          roughness: 0.88,
+          metalness: 0.12,
+          side: THREE.DoubleSide,
+        }),
+      );
+
+      // Inner tunnel walls + chamfered ceiling arch following exact 3D track curve & bank
+      const wallLat = ROAD_HALF + 0.78;
+      const innerShellProfile: [number, number, number][] = [
+        [-wallLat, -0.2, 0.0],
+        [-wallLat, 5.4, 0.35],
+        [-wallLat + 2.4, 7.6, 0.52],
+        [wallLat - 2.4, 7.6, 0.68],
+        [wallLat, 5.4, 0.85],
+        [wallLat, -0.2, 1.0],
+      ];
+      const innerGeo = this.buildProfileRibbon(tStart, tEnd, SEGMENT_LEN, innerShellProfile, 1 / 8);
+      this.scene.add(new THREE.Mesh(innerGeo, tunnelWallMat));
+
+      // Outer concrete tunnel carapace so tunnel looks solid from the exterior approach
+      const outerLat = ROAD_HALF + 2.2;
+      const outerProfile: [number, number, number][] = [
+        [outerLat, -1.6, 0.0],
+        [outerLat, 8.8, 0.3],
+        [-outerLat, 8.8, 0.7],
+        [-outerLat, -1.6, 1.0],
+      ];
+      const outerGeo = this.buildProfileRibbon(tStart, tEnd, SEGMENT_LEN * 2, outerProfile, 1 / 12);
+      this.scene.add(new THREE.Mesh(outerGeo, tunnelRoofMat));
+
+      // Rhythmic bright overhead linear LED ceiling bays + green emergency exit markers
+      const ledSpacing = 12;
+      const ledRows = Math.floor((tEnd - tStart) / ledSpacing);
+      const ledGeo = this.trackDisposable(new THREE.BoxGeometry(0.45, 0.14, 5.4));
+      const ledMat = this.trackDisposable(
+        new THREE.MeshStandardMaterial({
+          color: 0xf4faff,
+          emissive: new THREE.Color(0xd8ecff),
+          emissiveIntensity: 3.4,
+          roughness: 0.12,
+        }),
+      );
+      const exitGeo = this.trackDisposable(new THREE.BoxGeometry(0.08, 0.52, 0.95));
+      const exitMat = this.trackDisposable(
+        new THREE.MeshStandardMaterial({
+          color: 0x3eff8a,
+          emissive: new THREE.Color(0x18e06c),
+          emissiveIntensity: 2.2,
+        }),
+      );
+
+      const ledInst = new THREE.InstancedMesh(ledGeo, ledMat, Math.max(1, ledRows * 2));
+      const exitInst = new THREE.InstancedMesh(exitGeo, exitMat, Math.max(1, Math.ceil(ledRows / 3) * 2));
+      const dummy = new THREE.Object3D();
+      dummy.rotation.order = "YXZ";
+      let li = 0;
+      let ei = 0;
+
+      for (let i = 0; i < ledRows; i += 1) {
+        const s = tStart + 6 + i * ledSpacing;
+        sampleTrackInto(this.table, s, samp);
+        dummy.rotation.set(samp.pitch, -samp.heading, samp.bank);
+
+        for (const lat of [-4.8, 4.8]) {
+          dummy.position.set(samp.x + samp.rx * lat, samp.y + samp.ry * lat + 7.45, samp.z + samp.rz * lat);
+          dummy.updateMatrix();
+          ledInst.setMatrixAt(li++, dummy.matrix);
+        }
+        // Record tunnel ceiling lights for dynamic PointLight sweep
+        this.lamps.push({ s, x: samp.x, y: samp.y + 7.0, z: samp.z });
+
+        if (i % 3 === 1) {
+          for (const side of [-1, 1] as const) {
+            const lat = side * (wallLat - 0.12);
+            dummy.position.set(samp.x + samp.rx * lat, samp.y + samp.ry * lat + 2.4, samp.z + samp.rz * lat);
+            dummy.updateMatrix();
+            exitInst.setMatrixAt(ei++, dummy.matrix);
+          }
+        }
+      }
+      ledInst.count = li;
+      exitInst.count = ei;
+      ledInst.instanceMatrix.needsUpdate = true;
+      exitInst.instanceMatrix.needsUpdate = true;
+      this.scene.add(ledInst, exitInst);
+    }
+
+    // 3. Reflective Corner Chevron Warning Boards on Sweeping Bends
+    this.buildCornerChevrons();
+  }
+
+  private buildCornerChevrons(): void {
+    const chevTex = this.trackDisposable(buildChevronTexture());
+    const chevMat = this.trackDisposable(
+      new THREE.MeshStandardMaterial({
+        map: chevTex,
+        emissiveMap: chevTex,
+        emissive: new THREE.Color(0xffc95c),
+        emissiveIntensity: 0.72,
+        roughness: 0.28,
+        metalness: 0.25,
+      }),
+    );
+    const boardGeo = this.trackDisposable(new THREE.BoxGeometry(0.88, 0.88, 0.08));
+    const samp: TrackSample = { ...this.scratchSample };
+
+    const placements: { x: number; y: number; z: number; rotY: number; flipX: number }[] = [];
+    for (let s = START_OFFSET + 45; s < START_OFFSET + this.raceDist + 60; s += 16) {
+      if (this.isInTunnel(s, 4)) continue;
+      sampleTrackInto(this.table, s, samp);
+      if (Math.abs(samp.curvature) < 0.00072) continue;
+      // Outer side of turn: curvature > 0 turns right, so outer barrier is on the left (-1)
+      const outerSide = samp.curvature > 0 ? -1 : 1;
+      const lat = outerSide * (ROAD_HALF + 0.48);
+      placements.push({
+        x: samp.x + samp.rx * lat,
+        y: samp.y + samp.ry * lat + 1.56,
+        z: samp.z + samp.rz * lat,
+        rotY: -samp.heading + outerSide * 0.28,
+        flipX: outerSide < 0 ? 1 : -1,
+      });
+    }
+    if (placements.length === 0) return;
+
+    const inst = new THREE.InstancedMesh(boardGeo, chevMat, placements.length);
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < placements.length; i += 1) {
+      const p = placements[i];
+      dummy.position.set(p.x, p.y, p.z);
+      dummy.rotation.set(0, p.rotY, 0);
+      dummy.scale.set(p.flipX, 1, 1);
+      dummy.updateMatrix();
+      inst.setMatrixAt(i, dummy.matrix);
+    }
+    inst.instanceMatrix.needsUpdate = true;
+    this.scene.add(inst);
+  }
+
   // ── Arched Cobra-Head Expressway Streetlights + Subtle Wet Road Reflections ─
   private buildStreetlights(sStart: number, sEnd: number): void {
     const spacing = 36;
@@ -1814,6 +2434,8 @@ export class RaceRenderer {
     let idx = 0;
     for (let i = 0; i < count; i += 1) {
       const s = sStart + i * spacing;
+      // Keep highway poles cleanly outside the enclosed expressway tunnel
+      if (this.isInTunnel(s, 10)) continue;
       sampleTrackInto(this.table, s, samp);
       for (const side of [-1, 1] as const) {
         const baseLat = side * (ROAD_HALF + 0.95);
@@ -1997,6 +2619,7 @@ export class RaceRenderer {
     );
 
     for (let s = Math.max(sStart + 180, START_OFFSET + 380); s < sEnd - 220; s += 540) {
+      if (this.isInTunnel(s, 35) || this.isOnBridge(s, 35)) continue;
       sampleTrackInto(this.table, s, samp);
       const bridge = new THREE.Group();
       bridge.position.set(samp.x, samp.y, samp.z);
@@ -2037,12 +2660,20 @@ export class RaceRenderer {
     );
     const beaconMat = this.trackDisposable(
       new THREE.MeshStandardMaterial({
-        color: 0xff3b4e,
-        emissive: new THREE.Color(0xff2a3d),
-        emissiveIntensity: 2.6,
+        color: 0xffffff,
+        emissive: new THREE.Color(0xffffff),
+        emissiveIntensity: 2.35,
         roughness: 0.2,
       }),
     );
+
+    // Curated architectural crown light palette (aviation red, warm gold, ice cyan, subtle Palm City coral)
+    const crownColors = [
+      new THREE.Color(0xff384f),
+      new THREE.Color(0xffc978),
+      new THREE.Color(0x52d4ff),
+      new THREE.Color(0xff528b),
+    ];
 
     type Placement = {
       x: number;
@@ -2053,6 +2684,7 @@ export class RaceRenderer {
       sy: number;
       sz: number;
       tint: THREE.Color;
+      crownCol: THREE.Color;
       archetype: number;
       facade: number;
     };
@@ -2070,7 +2702,7 @@ export class RaceRenderer {
       0xc0cadb,
     ];
 
-    // Layer 1: Streetwall foreground buildings with organic cross-street gaps & setbacks
+    // Layer 1: Streetwall foreground buildings with organic cross-street gaps & waterfront bridge vista
     for (const side of [-1, 1] as const) {
       let s = sStart + 18 + rand() * 14;
       let blockBuildings = 0;
@@ -2078,13 +2710,19 @@ export class RaceRenderer {
       while (s < sEnd - 25) {
         const depth = 16 + rand() * 16;
         const width = 16 + rand() * 16;
+        // Open up the right waterfront view across the suspension bridge span!
+        if (this.isOnBridge(s, 20) && side === 1) {
+          s += 28;
+          continue;
+        }
         const setback = BARRIER_HALF + SIDEWALK_WIDTH + 1.8 + rand() * 7.5;
         sampleTrackInto(this.table, s, samp);
 
         const lat = side * (setback + depth * 0.5);
-        const h = 24 + Math.pow(rand(), 1.35) * 84;
+        const h = 24 + Math.pow(rand(), 1.35) * 86;
         const archetype = h < 40 && rand() < 0.55 ? 4 : Math.floor(rand() * 5);
         const facade = archetype === 4 ? 4 : Math.floor(rand() * 4);
+        const crownCol = crownColors[Math.floor(rand() * crownColors.length)];
 
         buckets[archetype].push({
           x: samp.x + samp.rx * lat,
@@ -2095,13 +2733,13 @@ export class RaceRenderer {
           sy: h + Math.max(0, samp.y + 1.6),
           sz: width,
           tint: new THREE.Color(tintPalette[Math.floor(rand() * tintPalette.length)]),
+          crownCol,
           archetype,
           facade,
         });
 
         blockBuildings += 1;
         if (blockBuildings >= blockLen) {
-          // Cross-avenue gap (opens view to deeper skyline & breaks repetitive tunnel wall!)
           s += width + 18 + rand() * 18;
           blockBuildings = 0;
         } else {
@@ -2110,16 +2748,18 @@ export class RaceRenderer {
       }
     }
 
-    // Layer 2: Mid-ground High-Rise Towers (52m–115m off highway)
+    // Layer 2: Mid-ground High-Rise Towers (54m–118m off highway)
     for (const side of [-1, 1] as const) {
       for (let s = sStart; s < sEnd; s += 38 + rand() * 26) {
+        if (this.isOnBridge(s, 14) && side === 1) continue;
         sampleTrackInto(this.table, s, samp);
         const lat = side * (56 + rand() * 58);
         const sx = 22 + rand() * 24;
         const sz = 22 + rand() * 26;
-        const sy = 62 + Math.pow(rand(), 1.25) * 145;
+        const sy = 64 + Math.pow(rand(), 1.25) * 148;
         const archetype = sy > 125 ? 5 : Math.floor(rand() * 4);
         const facade = Math.floor(rand() * 4);
+        const crownCol = crownColors[Math.floor(rand() * crownColors.length)];
 
         buckets[archetype].push({
           x: samp.x + samp.rx * lat,
@@ -2130,20 +2770,21 @@ export class RaceRenderer {
           sy,
           sz,
           tint: new THREE.Color(tintPalette[Math.floor(rand() * tintPalette.length)]).multiplyScalar(0.86),
+          crownCol,
           archetype,
           facade,
         });
       }
     }
 
-    // Layer 3: Far Metropolitan Skyline Ridge (125m–290m off highway)
+    // Layer 3: Far Metropolitan Skyline Ridge (125m–295m off highway)
     const farMat = this.trackDisposable(
       new THREE.MeshStandardMaterial({
         color: 0x151e30,
         roughness: 0.78,
         metalness: 0.25,
         emissive: new THREE.Color(0x28324a),
-        emissiveIntensity: 0.22,
+        emissiveIntensity: 0.24,
       }),
     );
     const farCount = Math.floor((sEnd - sStart) / 34) * 2;
@@ -2157,7 +2798,7 @@ export class RaceRenderer {
         const lat = side * (135 + rand() * 155);
         const w = 28 + rand() * 38;
         const d = 28 + rand() * 38;
-        const h = 75 + Math.pow(rand(), 1.2) * 190;
+        const h = 75 + Math.pow(rand(), 1.2) * 195;
         dummy.position.set(samp.x + samp.rx * lat, -2, samp.z + samp.rz * lat);
         dummy.rotation.set(0, -samp.heading, 0);
         dummy.scale.set(w, h, d);
@@ -2174,7 +2815,6 @@ export class RaceRenderer {
       const list = buckets[arch];
       if (list.length === 0) continue;
 
-      // Trim & roof aviation lights shared across all facades of this archetype
       const trimInst = new THREE.InstancedMesh(archetypes.trim[arch], trimMat, list.length);
       const lightInst = new THREE.InstancedMesh(archetypes.roofLight[arch], beaconMat, list.length);
 
@@ -2188,9 +2828,11 @@ export class RaceRenderer {
         dummy.updateMatrix();
         trimInst.setMatrixAt(i, dummy.matrix);
         lightInst.setMatrixAt(i, dummy.matrix);
+        lightInst.setColorAt(i, p.crownCol);
       }
       trimInst.instanceMatrix.needsUpdate = true;
       lightInst.instanceMatrix.needsUpdate = true;
+      if (lightInst.instanceColor) lightInst.instanceColor.needsUpdate = true;
       this.scene.add(trimInst, lightInst);
 
       for (let f = 0; f < byFacade.length; f += 1) {
@@ -2212,20 +2854,53 @@ export class RaceRenderer {
       }
     }
 
-    // Roadside urban street trees in concrete planters along sidewalks (rich foreground parallax!)
-    this.buildStreetTrees(sStart, sEnd);
+    // Coastal Palm Trees & Urban Boulevard Trees along sidewalks (iconic Palm City night feel!)
+    this.buildStreetTreesAndPalms(sStart, sEnd);
   }
 
-  private buildStreetTrees(sStart: number, sEnd: number): void {
+  private buildStreetTreesAndPalms(sStart: number, sEnd: number): void {
     const rand = mulberry32(8192);
-    const step = 28;
+    const step = 24;
     const maxCount = Math.floor((sEnd - sStart) / step) * 2;
 
-    const planterGeo = this.trackDisposable(boxGeo(1.7, 0.55, 1.7, 0, 0.275, 0));
+    // Sculpted coastal palm tree geometry (curved segmented trunk + 9 arching layered fronds)
+    const palmTrunkParts: THREE.BufferGeometry[] = [];
+    let cx = 0;
+    let cy = 0;
+    for (let seg = 0; seg < 6; seg += 1) {
+      const segH = 1.45;
+      const rBot = 0.23 - seg * 0.022;
+      const rTop = 0.21 - seg * 0.022;
+      const tilt = 0.04 + seg * 0.032;
+      const c = new THREE.CylinderGeometry(rTop, rBot, segH + 0.05, 7);
+      c.rotateZ(-tilt);
+      c.translate(cx + Math.sin(tilt) * segH * 0.5, cy + segH * 0.5, 0);
+      palmTrunkParts.push(c);
+      cx += Math.sin(tilt) * segH;
+      cy += Math.cos(tilt) * segH;
+    }
+    const palmTrunkGeo = this.trackDisposable(mergeAll(palmTrunkParts));
+
+    const frondParts: THREE.BufferGeometry[] = [];
+    for (let f = 0; f < 9; f += 1) {
+      const ang = (f / 9) * Math.PI * 2 + (f % 2) * 0.16;
+      const droop = f % 2 === 0 ? 0.34 : 0.58;
+      const len = f % 2 === 0 ? 3.3 : 2.85;
+      // Two-segment arching palm frond
+      const inner = boxGeo(0.55, 0.06, len * 0.52, 0, 0, len * 0.26, -0.25 + droop * 0.4, 0, 0);
+      const outer = boxGeo(0.38, 0.05, len * 0.55, 0, -0.32, len * 0.72, 0.38 + droop * 0.65, 0, 0);
+      inner.rotateY(ang);
+      outer.rotateY(ang);
+      inner.translate(cx, cy + 0.15, 0);
+      outer.translate(cx, cy + 0.15, 0);
+      frondParts.push(inner, outer);
+    }
+    const palmFrondGeo = this.trackDisposable(mergeAll(frondParts));
+
+    // Urban broadleaf street tree geometry
+    const planterGeo = this.trackDisposable(boxGeo(1.75, 0.55, 1.75, 0, 0.275, 0));
     const trunkGeo = this.trackDisposable(new THREE.CylinderGeometry(0.12, 0.19, 3.1, 7));
     trunkGeo.translate(0, 1.75, 0);
-
-    // Multi-cluster organic tree crown (NOT a single plastic sphere or cone)
     const crownParts = [
       new THREE.IcosahedronGeometry(1.45, 1).translate(0, 3.9, 0),
       new THREE.IcosahedronGeometry(1.15, 1).translate(0.75, 3.45, 0.35),
@@ -2235,49 +2910,144 @@ export class RaceRenderer {
     const crownGeo = this.trackDisposable(mergeAll(crownParts));
 
     const planterMat = this.trackDisposable(new THREE.MeshStandardMaterial({ color: 0x3b404b, roughness: 0.92 }));
-    const trunkMat = this.trackDisposable(new THREE.MeshStandardMaterial({ color: 0x2a2320, roughness: 0.95 }));
-    const crownMat = this.trackDisposable(
+    const trunkMat = this.trackDisposable(new THREE.MeshStandardMaterial({ color: 0x302722, roughness: 0.94 }));
+    const frondMat = this.trackDisposable(
       new THREE.MeshStandardMaterial({
-        color: 0x192a22,
-        roughness: 0.88,
-        metalness: 0.02,
+        color: 0x1a3026,
+        roughness: 0.82,
+        metalness: 0.04,
       }),
     );
 
     const planters = new THREE.InstancedMesh(planterGeo, planterMat, maxCount);
-    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, maxCount);
-    const crowns = new THREE.InstancedMesh(crownGeo, crownMat, maxCount);
+    const palmTrunks = new THREE.InstancedMesh(palmTrunkGeo, trunkMat, maxCount);
+    const palmFronds = new THREE.InstancedMesh(palmFrondGeo, frondMat, maxCount);
+    const treeTrunks = new THREE.InstancedMesh(trunkGeo, trunkMat, maxCount);
+    const treeCrowns = new THREE.InstancedMesh(crownGeo, frondMat, maxCount);
 
     const dummy = new THREE.Object3D();
     const samp: TrackSample = { ...this.scratchSample };
-    let ti = 0;
+    let pi = 0;
+    let palmi = 0;
+    let treei = 0;
 
-    for (let s = sStart + 18; s < sEnd - 30 && ti < maxCount; s += step) {
+    for (let s = sStart + 18; s < sEnd - 30 && pi < maxCount; s += step) {
+      if (this.isInTunnel(s, 12) || this.isOnBridge(s, 8)) continue;
       sampleTrackInto(this.table, s, samp);
       for (const side of [-1, 1] as const) {
-        if (rand() < 0.28 || ti >= maxCount) continue;
+        if (rand() < 0.24 || pi >= maxCount) continue;
         const lat = side * (ROAD_HALF + 3.45);
-        const scale = 0.82 + rand() * 0.42;
-        dummy.position.set(samp.x + samp.rx * lat, samp.y + samp.ry * lat + 0.16, samp.z + samp.rz * lat);
-        dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+        const px = samp.x + samp.rx * lat;
+        const py = samp.y + samp.ry * lat + 0.16;
+        const pz = samp.z + samp.rz * lat;
+
+        dummy.position.set(px, py, pz);
+        dummy.rotation.set(0, -samp.heading, 0);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
-        planters.setMatrixAt(ti, dummy.matrix);
+        planters.setMatrixAt(pi++, dummy.matrix);
 
-        dummy.scale.set(scale, scale, scale);
-        dummy.updateMatrix();
-        trunks.setMatrixAt(ti, dummy.matrix);
-        crowns.setMatrixAt(ti, dummy.matrix);
-        ti += 1;
+        if (rand() < 0.62) {
+          // Coastal palm curving gracefully slightly toward the boulevard
+          const sc = 0.85 + rand() * 0.42;
+          dummy.rotation.set(0, -samp.heading + (side === 1 ? Math.PI : 0) + (rand() - 0.5) * 0.5, 0);
+          dummy.scale.set(sc, sc, sc);
+          dummy.updateMatrix();
+          palmTrunks.setMatrixAt(palmi, dummy.matrix);
+          palmFronds.setMatrixAt(palmi, dummy.matrix);
+          palmi += 1;
+        } else {
+          const sc = 0.84 + rand() * 0.38;
+          dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+          dummy.scale.set(sc, sc, sc);
+          dummy.updateMatrix();
+          treeTrunks.setMatrixAt(treei, dummy.matrix);
+          treeCrowns.setMatrixAt(treei, dummy.matrix);
+          treei += 1;
+        }
       }
     }
-    planters.count = ti;
-    trunks.count = ti;
-    crowns.count = ti;
+    planters.count = pi;
+    palmTrunks.count = palmi;
+    palmFronds.count = palmi;
+    treeTrunks.count = treei;
+    treeCrowns.count = treei;
     planters.instanceMatrix.needsUpdate = true;
-    trunks.instanceMatrix.needsUpdate = true;
-    crowns.instanceMatrix.needsUpdate = true;
-    this.scene.add(planters, trunks, crowns);
+    palmTrunks.instanceMatrix.needsUpdate = true;
+    palmFronds.instanceMatrix.needsUpdate = true;
+    treeTrunks.instanceMatrix.needsUpdate = true;
+    treeCrowns.instanceMatrix.needsUpdate = true;
+    this.scene.add(planters, palmTrunks, palmFronds, treeTrunks, treeCrowns);
+  }
+
+  // ── Subtle Atmospheric Midnight Rain (Camera-Space Drizzle, Zero Car Trails) ─
+  private buildMidnightRain(): void {
+    if (this.reducedMotion) return;
+    const count = 380;
+    this.rainCount = count;
+    const positions = new Float32Array(count * 6);
+    const seeds = new Float32Array(count * 4);
+    const rand = mulberry32(424242);
+    for (let i = 0; i < count; i += 1) {
+      seeds[i * 4] = (rand() - 0.5) * 44; // local x
+      seeds[i * 4 + 1] = rand() * 20; // local y
+      seeds[i * 4 + 2] = (rand() - 0.5) * 52; // local z
+      seeds[i * 4 + 3] = 24 + rand() * 14; // fall speed m/s
+    }
+    const geo = this.trackDisposable(new THREE.BufferGeometry());
+    geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    this.rainPos = positions;
+    this.rainSeeds = seeds;
+
+    this.rainMat = this.trackDisposable(
+      new THREE.LineBasicMaterial({
+        color: 0xa6caf5,
+        transparent: true,
+        opacity: 0.2,
+        depthWrite: false,
+      }),
+    );
+    this.rainLines = new THREE.LineSegments(geo, this.rainMat);
+    this.rainLines.frustumCulled = false;
+    this.scene.add(this.rainLines);
+  }
+
+  private updateRain(dt: number): void {
+    if (!this.rainLines || !this.rainPos || !this.rainSeeds || !this.rainMat) return;
+    const fade = 1 - this.tunnelFactor;
+    this.rainLines.visible = fade > 0.04;
+    if (!this.rainLines.visible) return;
+    this.rainMat.opacity = 0.2 * fade;
+
+    const cx = this.camera.position.x;
+    const cy = this.camera.position.y;
+    const cz = this.camera.position.z;
+    const pos = this.rainPos;
+    const seeds = this.rainSeeds;
+    const streakLen = 0.85;
+    const windX = 0.18;
+
+    for (let i = 0; i < this.rainCount; i += 1) {
+      const si = i * 4;
+      let ly = seeds[si + 1] - seeds[si + 3] * dt;
+      if (ly < -3) ly += 22;
+      seeds[si + 1] = ly;
+
+      // Wrap raindrops seamlessly in world space around the camera volume
+      const wx = cx + ((((seeds[si] - cx) % 44) + 66) % 44) - 22;
+      const wy = cy + ly - 2;
+      const wz = cz + ((((seeds[si + 2] - cz) % 52) + 78) % 52) - 26;
+
+      const pi = i * 6;
+      pos[pi] = wx;
+      pos[pi + 1] = wy;
+      pos[pi + 2] = wz;
+      pos[pi + 3] = wx - windX;
+      pos[pi + 4] = wy + streakLen;
+      pos[pi + 5] = wz;
+    }
+    const attr = this.rainLines.geometry.getAttribute("position") as THREE.BufferAttribute;
+    attr.needsUpdate = true;
   }
 
   // ── Cars ──────────────────────────────────────────────────────────────────
@@ -2324,6 +3094,8 @@ export class RaceRenderer {
         slipAngle: 0,
         brakeAmount: 0.45, // hold brake lights on starting grid!
         squatKick: 0,
+        gear: 1,
+        backfire: 0,
         lastKeySeen: 0,
         worldPos: new THREE.Vector3(samp.x + samp.rx * baseLane, samp.y + samp.ry * baseLane, samp.z + samp.rz * baseLane),
         heading: samp.heading,
@@ -2513,6 +3285,19 @@ export class RaceRenderer {
         p.rotation.y = car.steer;
       }
       car.model.setBrake(car.brakeAmount);
+
+      // Simulate 6-speed gearbox upshifts -> brief crisp exhaust backfire flame inside titanium tips
+      const nextGear = clamp(Math.floor(car.v / 14.5) + 1, 1, 6);
+      if (view.phase === "racing" && !snap) {
+        if (nextGear > car.gear && car.v > 14) {
+          car.backfire = 1.0;
+        } else if (i === 0 && car.squatKick > 0.85 && car.v > 24 && car.backfire < 0.05) {
+          car.backfire = 0.72;
+        }
+      }
+      car.gear = nextGear;
+      car.backfire = Math.max(0, car.backfire - dt * 10.5);
+      car.model.setBackfire(car.backfire);
     }
   }
 
@@ -2587,6 +3372,30 @@ export class RaceRenderer {
       }
       this.overheadLightA.position.set(bestA.x, bestA.y, bestA.z);
       this.overheadLightB.position.set(bestB.x, bestB.y, bestB.z);
+    }
+
+    // Smoothly transition tunnel ambience & feed live uniforms to wet-road, sky & filmic grade shaders
+    const targetTunnel = this.isInTunnel(player.s, -2) ? 1 : 0;
+    this.tunnelFactor = lerp(this.tunnelFactor, targetTunnel, 0.14);
+    const coolTone = this.tunnelFactor;
+    this.overheadLightA.color.setRGB(lerp(1.0, 0.86, coolTone), lerp(0.82, 0.93, coolTone), lerp(0.6, 1.0, coolTone));
+    this.overheadLightB.color.copy(this.overheadLightA.color);
+    this.overheadLightA.intensity = lerp(28, 36, coolTone);
+    this.overheadLightB.intensity = lerp(28, 36, coolTone);
+
+    const speed01 = clamp(player.v / 85, 0, 1.25);
+    this.skyUniforms.uTime.value = this.elapsed;
+    this.roadUniforms.uTime.value = this.elapsed;
+    this.roadUniforms.uPlayerPos.value.copy(player.worldPos);
+    this.roadUniforms.uPlayerForward.value.copy(this.scratchForward);
+    this.roadUniforms.uPlayerBrake.value = player.brakeAmount;
+    this.roadUniforms.uSpeed01.value = speed01;
+    this.roadUniforms.uBackfire.value = player.backfire;
+
+    if (this.gradePass) {
+      this.gradePass.uniforms.uSpeed01.value = speed01;
+      this.gradePass.uniforms.uBackfire.value = player.backfire;
+      this.gradePass.uniforms.uTunnel.value = this.tunnelFactor;
     }
   }
 
@@ -2715,6 +3524,7 @@ export class RaceRenderer {
     this.updateCars(view, dt, this.elapsed, snap);
     this.updateDynamicLights();
     this.updateCamera(view, dt, this.elapsed, snap);
+    this.updateRain(dt);
 
     if (!this.contextLost) {
       if (this.composer && !this.isSoftwareGl) {
