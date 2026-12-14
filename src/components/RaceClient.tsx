@@ -343,6 +343,9 @@ export default function RaceClient({
   const viewRef = useRef<SceneViewState>({
     phase: "countdown",
     playerFinished: (boot.seats[0]?.finishedAt ?? null) !== null,
+    playerWpm: 0,
+    playerKeyAt: 0,
+    playerTypoAt: 0,
     targets: boot.seats.map((s) => ({ progress: Math.max(0, Math.min(1, s.progress / total)), finished: s.finishedAt !== null })),
   });
 
@@ -424,6 +427,7 @@ export default function RaceClient({
       t.finished = list[i].finishedAt !== null;
     }
     view.playerFinished = list[0]?.finishedAt !== null;
+    view.playerWpm = list[0]?.wpm ?? 0;
   }, [total]);
 
   const completeSeat = useCallback(
@@ -880,6 +884,7 @@ export default function RaceClient({
           keysRef.current.correct += 1;
           keysRef.current.total += 1;
           setTyped(next);
+          viewRef.current.playerKeyAt = performance.now();
           a.keystroke();
           if (matchedRef.current >= total) {
             me.progress = matchedRef.current;
@@ -891,6 +896,7 @@ export default function RaceClient({
           }
         } else {
           keysRef.current.total += 1;
+          viewRef.current.playerTypoAt = performance.now();
           setFlashError((n) => n + 1);
           setBlockedChar(key);
           window.setTimeout(() => setBlockedChar(null), 520);
@@ -1021,8 +1027,7 @@ export default function RaceClient({
         onReady={() => setSceneReady(true)}
       />
 
-      <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,rgba(4,5,11,0.88)_0%,rgba(4,5,11,0.2)_16%,rgba(4,5,11,0)_40%,rgba(4,5,11,0.06)_74%,rgba(4,5,11,0.62)_100%)]" />
-      <div className="speed-lines" data-active={hud.phase === "racing" && !hud.playerDone && hud.playerWpm >= 45} />
+      <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,rgba(4,5,11,0.78)_0%,rgba(4,5,11,0.14)_16%,rgba(4,5,11,0)_42%,rgba(4,5,11,0.06)_76%,rgba(4,5,11,0.58)_100%)]" />
       <div className="boost-edge" data-active={boosting} />
       {flashError > 0 ? (
         <div key={flashError} className="pointer-events-none absolute inset-0 animate-fade bg-[radial-gradient(ellipse_at_center,transparent_45%,rgba(255,40,70,0.3)_100%)]" />

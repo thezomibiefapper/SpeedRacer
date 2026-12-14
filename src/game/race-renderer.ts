@@ -1,119 +1,47 @@
 import * as THREE from "three";
-import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
-import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
-import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
-import { FXAAShader } from "three/examples/jsm/shaders/FXAAShader.js";
-import type { ScenePhase, SceneViewState, VisualRacerSeed } from "@/lib/race-core";
+import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import { getCar } from "@/lib/cars";
+import { METERS_PER_CHAR, type SceneViewState, type VisualRacerSeed } from "@/lib/race-core";
 import { CarAssetCache, createCarModel, type CarModel } from "./car-models";
-
-/**
- * SPEEDRACER hyper-realistic night-city circuit renderer.
- *
- * The track is a generated centreline: seeded straights, sweepers, chicanes and
- * a hairpin, integrated by heading so it always progresses forward and can never
- * cross itself. Built along that spline:
- *  - a crowned multi-lane wet asphalt highway with a dedicated puddle/wheel-track
- *    roughness map, normal map, double-yellow centreline, cat's-eye reflectors
- *    and shoulder rumble strips,
- *  - raised concrete kerbs, continuous urban sidewalks, concrete Jersey barriers
- *    and glowing corner chevron boards on tight turns,
- *  - multi-tiered architectural skyscrapers (podium base + main shaft + setback
- *    crown + rooftop penthouse + aviation beacons) with 1024px interior-lit
- *    curtain-wall facades,
- *  - overhead highway sign gantries, concrete/steel viaduct overpasses, twin-arm
- *    streetlights with wet road reflection pools, and a distant mountain + city
- *    horizon ring.
- */
-
-export const START_Z = 30;
 export type CameraMode = "chase" | "close" | "hood" | "far";
-export const CAMERA_MODES: CameraMode[] = ["chase", "close", "hood", "far"];
 
-const DS = 2.5; // centreline sample spacing in metres
-const ROAD_HALF = 11;
-const ROAD_WIDTH = ROAD_HALF * 2;
-const FOG_COLOR = 0x090d1a;
-const LANE_SETS: Record<number, number[]> = {
-  1: [0],
-  2: [-2.4, 2.4],
-  3: [-2.4, 2.4, -7.2],
-  4: [-2.4, 2.4, -7.2, 7.2],
-};
-
-const SIGN_DEFS: { text: string; sub: string; color: string; accent: string }[] = [
-  { text: "SPEEDRACER", sub: "MIDNIGHT CIRCUIT // WPM LEAGUE", color: "#ff2d7a", accent: "#ffd4e4" },
-  { text: "BAYSHORE EXPWY", sub: "DOWNTOWN EXIT 4B // KEEP LEFT", color: "#1ed690", accent: "#d8fff0" },
-  { text: "NITRO DISTRICT", sub: "HIGH SPEED TUNNEL AHEAD", color: "#25e6ff", accent: "#d5fbff" },
-  { text: "APEX SECTOR", sub: "CHICANE WARNING // REDUCE SPEED", color: "#ff8a18", accent: "#ffe4c4" },
-  { text: "METROPOLIS", sub: "FINANCIAL CORE // ALL LANES", color: "#8c6bff", accent: "#e6dcff" },
-  { text: "REDLINE BAY", sub: "HARBOR BRIDGE // 1.2 KM", color: "#ff3c6e", accent: "#ffd0dc" },
-];
-
-type FacadePalette = {
-  baseWall: string;
-  mullion: string;
-  spandrel: string;
-  litChance: number;
-  glow: number;
-  warmRooms: string[];
-  coolRooms: string[];
-  accentStrip: string;
-};
-
-const FACADE_PALETTES: FacadePalette[] = [
-  {
-    // Modern Blue-Steel Glass Curtain Wall Tower
-    baseWall: "#060b14",
-    mullion: "#131c2b",
-    spandrel: "#09101d",
-    litChance: 0.56,
-    glow: 1.05,
-    warmRooms: ["#ffe2b0", "#ffcc84", "#fff0d4", "#f7b96b"],
-    coolRooms: ["#9ce3ff", "#c4f0ff", "#78b8ff", "#d9f4ff"],
-    accentStrip: "#22e5ff",
-  },
-  {
-    // Executive Amber & Bronze High-Rise
-    baseWall: "#09080f",
-    mullion: "#1c1824",
-    spandrel: "#110e18",
-    litChance: 0.52,
-    glow: 1.0,
-    warmRooms: ["#ffd596", "#ffbe6b", "#ffe9c7", "#ff9e54"],
-    coolRooms: ["#b5d8ff", "#e0f2ff", "#ffd0e8"],
-    accentStrip: "#ff2d7a",
-  },
-  {
-    // Neo-Tokyo Cyber Corporate Tower
-    baseWall: "#050912",
-    mullion: "#141d2e",
-    spandrel: "#0a1220",
-    litChance: 0.6,
-    glow: 1.08,
-    warmRooms: ["#ffe8be", "#ffd08a", "#fff3db"],
-    coolRooms: ["#80eeff", "#b8f6ff", "#a994ff", "#64c8ff"],
-    accentStrip: "#ffe14d",
-  },
-];
+const ROAD_WIDTH = 20;
+const ROAD_HALF = ROAD_WIDTH / 2;
+const SIDEWALK_WIDTH = 5.4;
+const BARRIER_HALF = ROAD_HALF + 0.52;
+const START_OFFSET = 44;
+const LEAD_TAIL = 210;
+const RUNOUT = 320;
+const SEGMENT_LEN = 3.5;
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
-    a = (a + 0x6d2b79f5) | 0;
+    a = (a + 0x6d2b79f5) >>> 0;
     let t = Math.imul(a ^ (a >>> 15), 1 | a);
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
 
-function nonIndexed(g: THREE.BufferGeometry): THREE.BufferGeometry {
-  return g.index ? g.toNonIndexed() : g;
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v));
 }
 
-function ctx2d(w: number, h: number): CanvasRenderingContext2D {
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function smoothstep(e0: number, e1: number, x: number): number {
+  const t = clamp((x - e0) / (e1 - e0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+function canvasCtx(w: number, h: number): CanvasRenderingContext2D {
   const c = document.createElement("canvas");
   c.width = w;
   c.height = h;
@@ -122,2241 +50,2763 @@ function ctx2d(w: number, h: number): CanvasRenderingContext2D {
   return ctx;
 }
 
+function nonIndexed(g: THREE.BufferGeometry): THREE.BufferGeometry {
+  return g.index ? g.toNonIndexed() : g;
+}
+
+function mergeAll(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  const list = geos.map(nonIndexed);
+  if (list.length === 1) return list[0];
+  return mergeGeometries(list, false) ?? new THREE.BufferGeometry();
+}
+
+function boxGeo(w: number, h: number, d: number, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0): THREE.BufferGeometry {
+  const g = new THREE.BoxGeometry(Math.max(0.01, w), Math.max(0.01, h), Math.max(0.01, d));
+  if (rx) g.rotateX(rx);
+  if (ry) g.rotateY(ry);
+  if (rz) g.rotateZ(rz);
+  g.translate(x, y, z);
+  return g;
+}
+
+function detectSoftwareGl(gl: WebGLRenderingContext | WebGL2RenderingContext): boolean {
+  try {
+    const ext = gl.getExtension("WEBGL_debug_renderer_info");
+    const raw = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : String(gl.getParameter(gl.RENDERER));
+    return /SwiftShader|llvmpipe|Software|Microsoft Basic Render/i.test(raw);
+  } catch {
+    return false;
+  }
+}
+
+// ── 3D Expressway Spine (horizontal sweep + gentle viaduct elevation + banking) ──
+type TrackSample = {
+  s: number;
+  x: number;
+  y: number;
+  z: number;
+  tx: number;
+  ty: number;
+  tz: number;
+  rx: number;
+  ry: number;
+  rz: number;
+  heading: number;
+  curvature: number;
+  pitch: number;
+  bank: number;
+};
+
+type TrackTable = {
+  s0: number;
+  step: number;
+  count: number;
+  sx: Float32Array;
+  sy: Float32Array;
+  sz: Float32Array;
+  heading: Float32Array;
+  curvature: Float32Array;
+  pitch: Float32Array;
+  bank: Float32Array;
+};
+
+/**
+ * Curvature kappa(s) in rad/m. Launch straight stays clean so the grid & finish
+ * read crisply, then opens into sweeping metropolitan highway S-bends.
+ */
+function roadCurvature(s: number): number {
+  const ramp = smoothstep(55, 195, s);
+  return (
+    ramp *
+    (0.00145 * Math.sin(s * 0.0031) +
+      0.00095 * Math.sin(s * 0.0076 + 1.15) +
+      0.00048 * Math.cos(s * 0.0124 - 0.55))
+  );
+}
+
+/**
+ * Gentle highway elevation profile y(s) in meters.
+ * Flat across the launch grid, then rolling viaduct climbs and coastal dips.
+ */
+function roadElevation(s: number): number {
+  const ramp = smoothstep(35, 220, s);
+  const wave =
+    3.6 * Math.sin(s * 0.0024 - 0.3) +
+    1.85 * Math.sin(s * 0.0056 + 1.1) +
+    0.75 * Math.cos(s * 0.0098);
+  return Math.max(0, ramp * (wave + 4.4));
+}
+
+function buildTrackTable(s0: number, s1: number, step = 1): TrackTable {
+  const count = Math.ceil((s1 - s0) / step) + 1;
+  const sx = new Float32Array(count);
+  const sy = new Float32Array(count);
+  const sz = new Float32Array(count);
+  const heading = new Float32Array(count);
+  const curvature = new Float32Array(count);
+  const pitch = new Float32Array(count);
+  const bank = new Float32Array(count);
+
+  const zeroIndex = Math.round((0 - s0) / step);
+  let x = 0;
+  let z = 0;
+  let th = 0;
+  for (let i = zeroIndex; i < count; i += 1) {
+    const s = s0 + i * step;
+    sx[i] = x;
+    sy[i] = roadElevation(s);
+    sz[i] = z;
+    heading[i] = th;
+    const k = roadCurvature(s);
+    curvature[i] = k;
+    bank[i] = clamp(-k * 16, -0.048, 0.048);
+    if (i < count - 1) {
+      const thMid = th + 0.5 * roadCurvature(s + step * 0.5) * step;
+      x += Math.sin(thMid) * step;
+      z -= Math.cos(thMid) * step;
+      th += roadCurvature(s + step * 0.5) * step;
+    }
+  }
+  x = 0;
+  z = 0;
+  th = 0;
+  for (let i = zeroIndex - 1; i >= 0; i -= 1) {
+    const s = s0 + i * step;
+    const thMid = th - 0.5 * roadCurvature(s + step * 0.5) * step;
+    x -= Math.sin(thMid) * step;
+    z += Math.cos(thMid) * step;
+    th -= roadCurvature(s + step * 0.5) * step;
+    sx[i] = x;
+    sy[i] = roadElevation(s);
+    sz[i] = z;
+    heading[i] = th;
+    const k = roadCurvature(s);
+    curvature[i] = k;
+    bank[i] = clamp(-k * 16, -0.048, 0.048);
+  }
+
+  for (let i = 0; i < count; i += 1) {
+    const i0 = Math.max(0, i - 1);
+    const i1 = Math.min(count - 1, i + 1);
+    const ds = Math.max(0.001, (i1 - i0) * step);
+    pitch[i] = Math.atan2(sy[i1] - sy[i0], ds);
+  }
+
+  return { s0, step, count, sx, sy, sz, heading, curvature, pitch, bank };
+}
+
+function sampleTrackInto(table: TrackTable, s: number, out: TrackSample): TrackSample {
+  const f = (s - table.s0) / table.step;
+  const i = clamp(Math.floor(f), 0, table.count - 2);
+  const u = clamp(f - i, 0, 1);
+
+  const x = lerp(table.sx[i], table.sx[i + 1], u);
+  const y = lerp(table.sy[i], table.sy[i + 1], u);
+  const z = lerp(table.sz[i], table.sz[i + 1], u);
+  const h = lerp(table.heading[i], table.heading[i + 1], u);
+  const k = lerp(table.curvature[i], table.curvature[i + 1], u);
+  const p = lerp(table.pitch[i], table.pitch[i + 1], u);
+  const b = lerp(table.bank[i], table.bank[i + 1], u);
+
+  const cosP = Math.cos(p);
+  const sinH = Math.sin(h);
+  const cosH = Math.cos(h);
+  const cosB = Math.cos(b);
+  const sinB = Math.sin(b);
+
+  out.s = s;
+  out.x = x;
+  out.y = y;
+  out.z = z;
+  out.tx = sinH * cosP;
+  out.ty = Math.sin(p);
+  out.tz = -cosH * cosP;
+  // Right vector tilted by road superelevation bank
+  out.rx = cosH * cosB;
+  out.ry = sinB;
+  out.rz = sinH * cosB;
+  out.heading = h;
+  out.curvature = k;
+  out.pitch = p;
+  out.bank = b;
+  return out;
+}
+
+// ── Procedural PBR Textures ──────────────────────────────────────────────────
+
+/**
+ * 2048x1024 PBR Wet Expressway Asphalt:
+ * - Multi-scale bitumen & mineral aggregate
+ * - Polished dark wheel-track channels per lane
+ * - Organic rainwater puddles (low roughness, flattened normal)
+ * - Crisp thermoplastic highway markings, rumble shoulders, tar seam repairs
+ */
+function buildAsphaltPbr(maxAniso: number): {
+  map: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+  normalMap: THREE.CanvasTexture;
+} {
+  const W = 1024;
+  const H = 1024;
+  const rand = mulberry32(4217);
+
+  const cMap = canvasCtx(W, H);
+  const cRough = canvasCtx(W, H);
+  const cHeight = canvasCtx(W, H);
+
+  // Base damp dark asphalt
+  cMap.fillStyle = "#191c24";
+  cMap.fillRect(0, 0, W, H);
+  // Base roughness ~0.68 (greyscale 174)
+  cRough.fillStyle = "rgb(174,174,174)";
+  cRough.fillRect(0, 0, W, H);
+  cHeight.fillStyle = "rgb(128,128,128)";
+  cHeight.fillRect(0, 0, W, H);
+
+  // Subtle cross-road drainage wear gradient (slightly rougher near shoulders)
+  const shoulderGrad = cMap.createLinearGradient(0, 0, W, 0);
+  shoulderGrad.addColorStop(0, "rgba(8,10,14,0.45)");
+  shoulderGrad.addColorStop(0.08, "rgba(18,21,28,0)");
+  shoulderGrad.addColorStop(0.5, "rgba(255,255,255,0.03)");
+  shoulderGrad.addColorStop(0.92, "rgba(18,21,28,0)");
+  shoulderGrad.addColorStop(1, "rgba(8,10,14,0.45)");
+  cMap.fillStyle = shoulderGrad;
+  cMap.fillRect(0, 0, W, H);
+
+  // 4 lanes: worn polished tire-track channels (darker + smoother in roughness)
+  const laneCenters = [0.165, 0.388, 0.612, 0.835];
+  for (const lc of laneCenters) {
+    for (const trackOff of [-0.044, 0.044]) {
+      const tx = (lc + trackOff) * W;
+      const gCol = cMap.createLinearGradient(tx - 34, 0, tx + 34, 0);
+      gCol.addColorStop(0, "rgba(6,8,12,0)");
+      gCol.addColorStop(0.5, "rgba(6,8,12,0.34)");
+      gCol.addColorStop(1, "rgba(6,8,12,0)");
+      cMap.fillStyle = gCol;
+      cMap.fillRect(tx - 34, 0, 68, H);
+
+      const gR = cRough.createLinearGradient(tx - 34, 0, tx + 34, 0);
+      gR.addColorStop(0, "rgba(88,88,88,0)");
+      gR.addColorStop(0.5, "rgba(72,72,72,0.68)");
+      gR.addColorStop(1, "rgba(88,88,88,0)");
+      cRough.fillStyle = gR;
+      cRough.fillRect(tx - 34, 0, 68, H);
+    }
+  }
+
+  // Coarse & fine asphalt mineral aggregate
+  for (let i = 0; i < 42000; i += 1) {
+    const x = rand() * W;
+    const y = rand() * H;
+    const s = rand() < 0.72 ? 1.4 : 2.6;
+    const v = 18 + Math.floor(rand() * 34);
+    cMap.fillStyle = `rgb(${v},${v + 2},${v + 6})`;
+    cMap.fillRect(x, y, s, s);
+
+    const hv = 104 + Math.floor(rand() * 48);
+    cHeight.fillStyle = `rgb(${hv},${hv},${hv})`;
+    cHeight.fillRect(x, y, s, s);
+  }
+
+  // Subtle longitudinal paver joints & bitumen tar repairs
+  cMap.strokeStyle = "rgba(8,9,13,0.55)";
+  cRough.strokeStyle = "rgba(55,55,55,0.75)";
+  for (const xFrac of [0.275, 0.5, 0.725]) {
+    cMap.lineWidth = 3;
+    cMap.beginPath();
+    cMap.moveTo(xFrac * W, 0);
+    cMap.lineTo(xFrac * W, H);
+    cMap.stroke();
+
+    cRough.lineWidth = 4;
+    cRough.beginPath();
+    cRough.moveTo(xFrac * W, 0);
+    cRough.lineTo(xFrac * W, H);
+    cRough.stroke();
+  }
+  // Organic sealed tar cracks
+  for (let i = 0; i < 9; i += 1) {
+    let cx = (0.08 + rand() * 0.84) * W;
+    let cy = rand() * H;
+    cMap.strokeStyle = "rgba(7,8,11,0.72)";
+    cMap.lineWidth = 1.6;
+    cRough.strokeStyle = "rgba(48,48,48,0.85)";
+    cRough.lineWidth = 2.4;
+    cMap.beginPath();
+    cRough.beginPath();
+    cMap.moveTo(cx, cy);
+    cRough.moveTo(cx, cy);
+    for (let step = 0; step < 9; step += 1) {
+      cx += (rand() - 0.5) * 32;
+      cy += 14 + rand() * 24;
+      cMap.lineTo(cx, cy);
+      cRough.lineTo(cx, cy);
+    }
+    cMap.stroke();
+    cRough.stroke();
+  }
+
+  // Subtle transverse expansion seams (gives crisp forward motion reference!)
+  for (const yFrac of [0.02, 0.52]) {
+    const yy = yFrac * H;
+    cMap.fillStyle = "rgba(6,8,12,0.58)";
+    cMap.fillRect(0, yy, W, 3);
+    cMap.fillStyle = "rgba(62,68,80,0.16)";
+    cMap.fillRect(0, yy + 3, W, 2);
+    cHeight.fillStyle = "rgb(82,82,82)";
+    cHeight.fillRect(0, yy, W, 3);
+  }
+
+  // Organic rain puddles (mirror-slick low roughness + darkened wet tint + flattened height)
+  for (let i = 0; i < 24; i += 1) {
+    const px = (0.07 + rand() * 0.86) * W;
+    const py = rand() * H;
+    const rx = 28 + rand() * 72;
+    const ry = 65 + rand() * 160;
+    for (const dy of [-H, 0, H]) {
+      const gR = cRough.createRadialGradient(px, py + dy, 4, px, py + dy, ry);
+      gR.addColorStop(0, "rgba(22,22,22,0.92)");
+      gR.addColorStop(0.55, "rgba(38,38,38,0.7)");
+      gR.addColorStop(1, "rgba(174,174,174,0)");
+      cRough.save();
+      cRough.translate(px, py + dy);
+      cRough.scale(rx / ry, 1);
+      cRough.fillStyle = gR;
+      cRough.beginPath();
+      cRough.arc(0, 0, ry, 0, Math.PI * 2);
+      cRough.fill();
+      cRough.restore();
+
+      // Puddles slightly darken asphalt albedo
+      const gC = cMap.createRadialGradient(px, py + dy, 4, px, py + dy, ry);
+      gC.addColorStop(0, "rgba(6,9,16,0.42)");
+      gC.addColorStop(0.7, "rgba(8,11,18,0.16)");
+      gC.addColorStop(1, "rgba(8,11,18,0)");
+      cMap.save();
+      cMap.translate(px, py + dy);
+      cMap.scale(rx / ry, 1);
+      cMap.fillStyle = gC;
+      cMap.beginPath();
+      cMap.arc(0, 0, ry, 0, Math.PI * 2);
+      cMap.fill();
+      cMap.restore();
+
+      // Flatten height inside water film
+      const gH = cHeight.createRadialGradient(px, py + dy, 4, px, py + dy, ry);
+      gH.addColorStop(0, "rgba(128,128,128,0.88)");
+      gH.addColorStop(0.6, "rgba(128,128,128,0.5)");
+      gH.addColorStop(1, "rgba(128,128,128,0)");
+      cHeight.save();
+      cHeight.translate(px, py + dy);
+      cHeight.scale(rx / ry, 1);
+      cHeight.fillStyle = gH;
+      cHeight.beginPath();
+      cHeight.arc(0, 0, ry, 0, Math.PI * 2);
+      cHeight.fill();
+      cHeight.restore();
+    }
+  }
+
+  // Shoulder rumble-strip indents along outer edges
+  for (const sx of [0.036, 0.964]) {
+    for (let y = 8; y < H; y += 22) {
+      cMap.fillStyle = "rgba(5,7,10,0.55)";
+      cMap.fillRect(sx * W - 9, y, 18, 8);
+      cHeight.fillStyle = "rgb(74,74,74)";
+      cHeight.fillRect(sx * W - 9, y, 18, 8);
+    }
+  }
+
+  // Crisp highway thermoplastic markings (solid white edge lines + dashed lane lines + double amber center line)
+  cMap.fillStyle = "rgba(232,238,246,0.9)";
+  cMap.fillRect(W * 0.064, 0, 9, H);
+  cMap.fillRect(W * 0.936 - 9, 0, 9, H);
+
+  // Dashed lane dividers between lanes 1/2 and 3/4
+  cMap.fillStyle = "rgba(226,232,242,0.86)";
+  for (const xFrac of [0.275, 0.725]) {
+    for (let y = 26; y < H; y += 256) {
+      cMap.fillRect(xFrac * W - 4, y, 8, 124);
+    }
+  }
+
+  // Center expressway double amber-gold divider (authentic Tokyo/coastal highway feel)
+  cMap.fillStyle = "rgba(235,176,56,0.88)";
+  cMap.fillRect(W * 0.5 - 10, 0, 7, H);
+  cMap.fillRect(W * 0.5 + 3, 0, 7, H);
+
+  // Subtle grit wear over painted lines so they feel bonded to real asphalt
+  for (let i = 0; i < 4500; i += 1) {
+    const x = rand() * W;
+    const y = rand() * H;
+    cMap.fillStyle = "rgba(20,23,30,0.22)";
+    cMap.fillRect(x, y, 2, 2);
+  }
+
+  // Convert height canvas into a proper tangent-space Normal Map
+  const hData = cHeight.getImageData(0, 0, W, H).data;
+  const cNorm = canvasCtx(W, H);
+  const nImg = cNorm.createImageData(W, H);
+  const nData = nImg.data;
+  const strength = 2.6;
+  for (let y = 0; y < H; y += 1) {
+    const ym = (y - 1 + H) % H;
+    const yp = (y + 1) % H;
+    for (let x = 0; x < W; x += 1) {
+      const xm = (x - 1 + W) % W;
+      const xp = (x + 1) % W;
+      const hl = hData[(y * W + xm) * 4] / 255;
+      const hr = hData[(y * W + xp) * 4] / 255;
+      const hu = hData[(ym * W + x) * 4] / 255;
+      const hd = hData[(yp * W + x) * 4] / 255;
+      const dx = (hl - hr) * strength;
+      const dy = (hu - hd) * strength;
+      const dz = 1;
+      const inv = 1 / Math.hypot(dx, dy, dz);
+      const idx = (y * W + x) * 4;
+      nData[idx] = Math.round((dx * inv * 0.5 + 0.5) * 255);
+      nData[idx + 1] = Math.round((dy * inv * 0.5 + 0.5) * 255);
+      nData[idx + 2] = Math.round((dz * inv * 0.5 + 0.5) * 255);
+      nData[idx + 3] = 255;
+    }
+  }
+  cNorm.putImageData(nImg, 0, 0);
+
+  const map = new THREE.CanvasTexture(cMap.canvas);
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.anisotropy = maxAniso;
+  map.colorSpace = THREE.SRGBColorSpace;
+
+  const roughnessMap = new THREE.CanvasTexture(cRough.canvas);
+  roughnessMap.wrapS = THREE.RepeatWrapping;
+  roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.anisotropy = maxAniso;
+
+  const normalMap = new THREE.CanvasTexture(cNorm.canvas);
+  normalMap.wrapS = THREE.RepeatWrapping;
+  normalMap.wrapT = THREE.RepeatWrapping;
+  normalMap.anisotropy = maxAniso;
+
+  return { map, roughnessMap, normalMap };
+}
+
+/** Weathered poured concrete texture for Jersey barriers, curbs, and overpass piers. */
+function buildConcreteTexture(maxAniso: number): { map: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture } {
+  const W = 512;
+  const H = 256;
+  const rand = mulberry32(9901);
+  const cMap = canvasCtx(W, H);
+  const cRough = canvasCtx(W, H);
+
+  cMap.fillStyle = "#4c525e";
+  cMap.fillRect(0, 0, W, H);
+  cRough.fillStyle = "rgb(205,205,205)";
+  cRough.fillRect(0, 0, W, H);
+
+  // Subtle vertical rain staining + splash grime near bottom
+  const grime = cMap.createLinearGradient(0, 0, 0, H);
+  grime.addColorStop(0, "rgba(180,192,210,0.1)");
+  grime.addColorStop(0.6, "rgba(25,28,34,0.08)");
+  grime.addColorStop(1, "rgba(10,12,16,0.58)");
+  cMap.fillStyle = grime;
+  cMap.fillRect(0, 0, W, H);
+
+  // Precast vertical expansion seams + tie-rod holes
+  for (let x = 0; x < W; x += 128) {
+    cMap.fillStyle = "rgba(12,14,18,0.6)";
+    cMap.fillRect(x, 0, 3, H);
+    cMap.fillStyle = "rgba(210,220,235,0.1)";
+    cMap.fillRect(x + 3, 0, 2, H);
+    for (const ty of [72, 168]) {
+      cMap.fillStyle = "rgba(18,20,26,0.65)";
+      cMap.beginPath();
+      cMap.arc(x + 36, ty, 3, 0, Math.PI * 2);
+      cMap.arc(x + 92, ty, 3, 0, Math.PI * 2);
+      cMap.fill();
+    }
+  }
+
+  // Mineral speckle
+  for (let i = 0; i < 6500; i += 1) {
+    const x = rand() * W;
+    const y = rand() * H;
+    const d = 56 + Math.floor(rand() * 36);
+    cMap.fillStyle = `rgba(${d},${d + 3},${d + 7},0.35)`;
+    cMap.fillRect(x, y, 2, 2);
+    const r = 160 + Math.floor(rand() * 75);
+    cRough.fillStyle = `rgb(${r},${r},${r})`;
+    cRough.fillRect(x, y, 3, 3);
+  }
+
+  const map = new THREE.CanvasTexture(cMap.canvas);
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.anisotropy = maxAniso;
+  map.colorSpace = THREE.SRGBColorSpace;
+
+  const roughnessMap = new THREE.CanvasTexture(cRough.canvas);
+  roughnessMap.wrapS = THREE.RepeatWrapping;
+  roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.anisotropy = maxAniso;
+  return { map, roughnessMap };
+}
+
+/** Wet tiled urban sidewalk texture with paver seams and damp reflections. */
+function buildSidewalkTexture(maxAniso: number): { map: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture } {
+  const W = 512;
+  const H = 512;
+  const rand = mulberry32(7731);
+  const cMap = canvasCtx(W, H);
+  const cRough = canvasCtx(W, H);
+
+  cMap.fillStyle = "#2b303a";
+  cMap.fillRect(0, 0, W, H);
+  cRough.fillStyle = "rgb(150,150,150)";
+  cRough.fillRect(0, 0, W, H);
+
+  // Paver grid
+  const step = 64;
+  for (let y = 0; y < H; y += step) {
+    for (let x = 0; x < W; x += step) {
+      const v = 36 + Math.floor(rand() * 14);
+      cMap.fillStyle = `rgb(${v},${v + 4},${v + 10})`;
+      cMap.fillRect(x + 2, y + 2, step - 4, step - 4);
+      const r = 95 + Math.floor(rand() * 85);
+      cRough.fillStyle = `rgb(${r},${r},${r})`;
+      cRough.fillRect(x + 2, y + 2, step - 4, step - 4);
+    }
+  }
+  // Tactile curb yellow strip on inner edge
+  cMap.fillStyle = "rgba(185,152,62,0.52)";
+  cMap.fillRect(18, 0, 12, H);
+
+  const map = new THREE.CanvasTexture(cMap.canvas);
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.anisotropy = maxAniso;
+  map.colorSpace = THREE.SRGBColorSpace;
+
+  const roughnessMap = new THREE.CanvasTexture(cRough.canvas);
+  roughnessMap.wrapS = THREE.RepeatWrapping;
+  roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.anisotropy = maxAniso;
+  return { map, roughnessMap };
+}
+
+/**
+ * 5 Distinct High-Detail Procedural Architectural PBR Facade Material Sets:
+ * 0: Sleek Glass Curtain-Wall Corporate Tower
+ * 1: Warm Limestone / Architectural Concrete Residential High-Rise
+ * 2: Dark Bronze & Champagne Financial Tower
+ * 3: Brutalist Concrete & Ribbon-Window Tech Tower
+ * 4: Illuminated Street-Level Storefront & Lobby Podium
+ */
+function buildFacadeMaterialSet(
+  variant: 0 | 1 | 2 | 3 | 4,
+  seed: number,
+  maxAniso: number,
+): { mat: THREE.MeshStandardMaterial; textures: THREE.Texture[] } {
+  const W = 512;
+  const H = 1024;
+  const rand = mulberry32(seed);
+  const cMap = canvasCtx(W, H);
+  const cEmi = canvasCtx(W, H);
+  const cRough = canvasCtx(W, H);
+
+  const bases = [
+    { wall: "#182130", mullion: "#2e3c52", spandrel: "#111722", glass: "#0b1424", roughWall: 145, roughGlass: 34 },
+    { wall: "#30333b", mullion: "#22252c", spandrel: "#3a3d46", glass: "#0d121b", roughWall: 215, roughGlass: 48 },
+    { wall: "#211e21", mullion: "#453b34", spandrel: "#171416", glass: "#121016", roughWall: 155, roughGlass: 36 },
+    { wall: "#2c313b", mullion: "#1b1f27", spandrel: "#3a404c", glass: "#0a111d", roughWall: 210, roughGlass: 44 },
+    { wall: "#1c202a", mullion: "#2c3240", spandrel: "#141822", glass: "#0c121e", roughWall: 170, roughGlass: 38 },
+  ][variant];
+
+  cMap.fillStyle = bases.wall;
+  cMap.fillRect(0, 0, W, H);
+  cEmi.fillStyle = "#000000";
+  cEmi.fillRect(0, 0, W, H);
+  cRough.fillStyle = `rgb(${bases.roughWall},${bases.roughWall},${bases.roughWall})`;
+  cRough.fillRect(0, 0, W, H);
+
+  // Subtle architectural stone/panel texture noise
+  for (let i = 0; i < 3200; i += 1) {
+    const x = rand() * W;
+    const y = rand() * H;
+    cMap.fillStyle = rand() < 0.5 ? "rgba(255,255,255,0.025)" : "rgba(0,0,0,0.05)";
+    cMap.fillRect(x, y, 4, 3);
+  }
+
+  const rows = variant === 4 ? 12 : variant === 1 ? 22 : 28;
+  const cols = variant === 3 ? 6 : variant === 4 ? 4 : 8;
+  const rowH = H / rows;
+  const colW = W / cols;
+
+  const warmPalettes = [
+    ["#ffdfb0", "#ffd18a", "#ffe9c6"],
+    ["#ffd294", "#ffbe6b", "#ffebd0"],
+    ["#ffe2b5", "#f5c484", "#d8e6f8"],
+    ["#d2e6ff", "#ffdba8", "#e8f0ff"],
+    ["#ffdfad", "#fff0d6", "#cde4ff"],
+  ][variant];
+
+  for (let r = 0; r < rows; r += 1) {
+    const y0 = r * rowH;
+    // Mechanical louver floor every ~9 floors
+    const isMech = variant !== 4 && r > 2 && r < rows - 2 && r % 9 === 0;
+    // Street-level double-height illuminated lobby/retail on bottom rows
+    const isStreetLevel = r >= rows - 2;
+    const floorLitBias = isStreetLevel ? 0.82 : isMech ? 0.0 : rand() < 0.24 ? 0.08 : 0.28 + rand() * 0.45;
+
+    // Horizontal structural spandrel beam
+    const spandrelH = variant === 3 ? rowH * 0.42 : variant === 1 ? rowH * 0.34 : rowH * 0.24;
+    cMap.fillStyle = bases.spandrel;
+    cMap.fillRect(0, y0, W, spandrelH);
+
+    if (isMech) {
+      // Dark architectural louver slats
+      cMap.fillStyle = "#0e121a";
+      cMap.fillRect(0, y0 + spandrelH, W, rowH - spandrelH);
+      cMap.fillStyle = "rgba(110,126,150,0.14)";
+      for (let ly = y0 + spandrelH + 3; ly < y0 + rowH - 2; ly += 5) {
+        cMap.fillRect(4, ly, W - 8, 1.5);
+      }
+      continue;
+    }
+
+    const wy = y0 + spandrelH + 2;
+    const wh = Math.max(4, rowH - spandrelH - 4);
+
+    for (let c = 0; c < cols; c += 1) {
+      const x0 = c * colW;
+      const padX = variant === 3 ? 2 : variant === 0 ? 3 : 6;
+      const wx = x0 + padX;
+      const ww = colW - padX * 2;
+
+      // Dark reflective glass pane
+      cMap.fillStyle = bases.glass;
+      cMap.fillRect(wx, wy, ww, wh);
+      cRough.fillStyle = `rgb(${bases.roughGlass},${bases.roughGlass},${bases.roughGlass})`;
+      cRough.fillRect(wx, wy, ww, wh);
+
+      // Subtle exterior sky reflection gradient on unlit glass
+      const refl = cMap.createLinearGradient(wx, wy, wx, wy + wh);
+      refl.addColorStop(0, "rgba(110,145,205,0.16)");
+      refl.addColorStop(0.55, "rgba(30,45,74,0.06)");
+      refl.addColorStop(1, "rgba(10,14,24,0.1)");
+      cMap.fillStyle = refl;
+      cMap.fillRect(wx, wy, ww, wh);
+
+      // Interior room illumination (varied brightness, ceiling fixture bands, partial blinds)
+      const isLit = rand() < floorLitBias;
+      if (isLit) {
+        const colHex = warmPalettes[Math.floor(rand() * warmPalettes.length)];
+        const intensity = isStreetLevel ? 0.72 + rand() * 0.25 : 0.28 + rand() * 0.62;
+        const grad = cEmi.createLinearGradient(wx, wy, wx, wy + wh);
+        // Brighter ceiling light tubes tapering down into room depth
+        grad.addColorStop(0, colHex);
+        grad.addColorStop(0.32, colHex);
+        grad.addColorStop(1, "rgba(24,20,26,0.45)");
+
+        cEmi.save();
+        cEmi.globalAlpha = intensity;
+        cEmi.fillStyle = grad;
+        cEmi.fillRect(wx + 1, wy + 1, ww - 2, wh - 2);
+
+        // Occasional window blinds / interior desk silhouette for authentic depth
+        if (!isStreetLevel && rand() < 0.42) {
+          cEmi.globalAlpha = 0.55;
+          cEmi.fillStyle = "#080a10";
+          const blindH = wh * (0.25 + rand() * 0.38);
+          cEmi.fillRect(wx + 1, wy + 1, ww - 2, blindH);
+        } else if (rand() < 0.55) {
+          cEmi.globalAlpha = 0.35;
+          cEmi.fillStyle = "#090c14";
+          cEmi.fillRect(wx + 1, wy + wh * 0.68, ww - 2, wh * 0.32);
+        }
+        cEmi.restore();
+
+        cMap.save();
+        cMap.globalAlpha = intensity * 0.55;
+        cMap.fillStyle = colHex;
+        cMap.fillRect(wx + 1, wy + 1, ww - 2, wh - 2);
+        cMap.restore();
+      }
+
+      // Vertical anodized aluminum mullions
+      cMap.fillStyle = bases.mullion;
+      cMap.fillRect(x0, y0, Math.max(2, padX * 0.6), rowH);
+    }
+
+    // Subtle balcony rail / shadow under ledge for residential variant
+    if (variant === 1 && !isStreetLevel) {
+      cMap.fillStyle = "rgba(8,10,15,0.5)";
+      cMap.fillRect(0, y0 + spandrelH, W, 3);
+    }
+  }
+
+  // Street-level architectural storefront fascia band on bottom of tower
+  cMap.fillStyle = "#0c1018";
+  cMap.fillRect(0, H - rowH * 2.15, W, 10);
+
+  const map = new THREE.CanvasTexture(cMap.canvas);
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.anisotropy = maxAniso;
+  map.colorSpace = THREE.SRGBColorSpace;
+
+  const emissiveMap = new THREE.CanvasTexture(cEmi.canvas);
+  emissiveMap.wrapS = THREE.RepeatWrapping;
+  emissiveMap.wrapT = THREE.RepeatWrapping;
+  emissiveMap.anisotropy = maxAniso;
+  emissiveMap.colorSpace = THREE.SRGBColorSpace;
+
+  const roughnessMap = new THREE.CanvasTexture(cRough.canvas);
+  roughnessMap.wrapS = THREE.RepeatWrapping;
+  roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.anisotropy = maxAniso;
+
+  const mat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map,
+    roughnessMap,
+    roughness: 1.0,
+    metalness: variant === 0 || variant === 2 ? 0.52 : 0.22,
+    emissive: new THREE.Color(0xffffff),
+    emissiveMap,
+    emissiveIntensity: variant === 4 ? 1.35 : 0.95,
+    envMapIntensity: 1.25,
+  });
+
+  return { mat, textures: [map, emissiveMap, roughnessMap] };
+}
+
+/** Realistic highway overhead directional gantry sign (authentic expressway green/blue). */
+function buildHighwaySignTexture(
+  routeCode: string,
+  title: string,
+  subtitle: string,
+  theme: "green" | "blue",
+): THREE.CanvasTexture {
+  const W = 1024;
+  const H = 256;
+  const ctx = canvasCtx(W, H);
+
+  ctx.fillStyle = theme === "green" ? "#0b422d" : "#0e305e";
+  ctx.fillRect(0, 0, W, H);
+
+  // Subtle retroreflective metal sheen
+  const sheen = ctx.createLinearGradient(0, 0, 0, H);
+  sheen.addColorStop(0, "rgba(255,255,255,0.12)");
+  sheen.addColorStop(0.5, "rgba(255,255,255,0)");
+  sheen.addColorStop(1, "rgba(0,0,0,0.22)");
+  ctx.fillStyle = sheen;
+  ctx.fillRect(0, 0, W, H);
+
+  // Clean outer white retroreflective highway border
+  ctx.strokeStyle = "#e6eef6";
+  ctx.lineWidth = 8;
+  ctx.beginPath();
+  ctx.roundRect(14, 14, W - 28, H - 28, 16);
+  ctx.stroke();
+
+  // Route shield badge on left
+  ctx.fillStyle = "#f0f5fa";
+  ctx.beginPath();
+  ctx.roundRect(42, 46, 136, 164, 14);
+  ctx.fill();
+  ctx.fillStyle = theme === "green" ? "#0b422d" : "#0e305e";
+  ctx.font = "900 26px system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillText("EXPWY", 110, 86);
+  ctx.font = "900 72px system-ui, sans-serif";
+  ctx.fillText(routeCode, 110, 178);
+
+  // Main destination text
+  ctx.textAlign = "left";
+  ctx.fillStyle = "#f4f8fc";
+  ctx.font = "800 62px system-ui, -apple-system, sans-serif";
+  ctx.fillText(title, 212, 118);
+
+  ctx.fillStyle = "#cfe0ee";
+  ctx.font = "600 34px system-ui, -apple-system, sans-serif";
+  ctx.fillText(subtitle, 212, 172);
+
+  // Downward lane arrows on right side
+  ctx.fillStyle = "#f4f8fc";
+  for (const ax of [830, 925]) {
+    ctx.fillRect(ax - 7, 132, 14, 48);
+    ctx.beginPath();
+    ctx.moveTo(ax - 22, 172);
+    ctx.lineTo(ax + 22, 172);
+    ctx.lineTo(ax, 206);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  const t = new THREE.CanvasTexture(ctx.canvas);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/** Crisp checkered start/finish gantry & asphalt banner texture. */
+function buildCheckeredTexture(cols: number, rows: number): THREE.CanvasTexture {
+  const size = 512;
+  const ctx = canvasCtx(size, size / 4);
+  const cw = size / cols;
+  const ch = size / 4 / rows;
+  for (let r = 0; r < rows; r += 1) {
+    for (let c = 0; c < cols; c += 1) {
+      ctx.fillStyle = (r + c) % 2 === 0 ? "#e6ecf4" : "#11151d";
+      ctx.fillRect(c * cw, r * ch, cw, ch);
+    }
+  }
+  const t = new THREE.CanvasTexture(ctx.canvas);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/** Subtle elongated wet road reflection streak directly beneath overhead streetlamps. */
+function buildWetReflectionStreakTexture(): THREE.CanvasTexture {
+  const ctx = canvasCtx(128, 512);
+  const g = ctx.createRadialGradient(64, 256, 4, 64, 256, 64);
+  g.addColorStop(0, "rgba(255,222,175,0.85)");
+  g.addColorStop(0.35, "rgba(255,205,150,0.34)");
+  g.addColorStop(1, "rgba(255,190,130,0)");
+  ctx.save();
+  ctx.translate(64, 256);
+  ctx.scale(0.65, 3.8);
+  ctx.translate(-64, -256);
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 512);
+  ctx.restore();
+  const t = new THREE.CanvasTexture(ctx.canvas);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/**
+ * Custom Midnight Urban PMREM Environment Map.
+ * Creates bright overhead highway light strips, cool twilight zenith, warm
+ * horizon city band, and dark ground so metallic clearcoat paint and wet
+ * asphalt reflect authentic night-highway light streaks.
+ */
+function buildNightCityEnvironment(renderer: THREE.WebGLRenderer): THREE.WebGLRenderTarget {
+  const envScene = new THREE.Scene();
+  envScene.background = new THREE.Color(0x091020);
+
+  // Subtle twilight sky hemisphere
+  const domeGeo = new THREE.SphereGeometry(40, 24, 16);
+  const domeMat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    uniforms: {},
+    vertexShader: `
+      varying vec3 vPos;
+      void main() {
+        vPos = normalize(position);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      varying vec3 vPos;
+      void main() {
+        float y = vPos.y;
+        vec3 zenith = vec3(0.04, 0.08, 0.17);
+        vec3 horizon = vec3(0.18, 0.22, 0.34);
+        vec3 cityGlow = vec3(0.42, 0.30, 0.22);
+        vec3 ground = vec3(0.03, 0.04, 0.06);
+        vec3 col = y >= 0.0
+          ? mix(horizon, zenith, pow(clamp(y, 0.0, 1.0), 0.55))
+          : mix(horizon * 0.5, ground, clamp(-y * 2.5, 0.0, 1.0));
+        float band = exp(-pow((y - 0.04) * 9.0, 2.0));
+        col += cityGlow * band * 0.55;
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+  });
+  envScene.add(new THREE.Mesh(domeGeo, domeMat));
+
+  // Bright overhead warm-white highway light strips (reflected smoothly along hoods & wet puddles)
+  const warmMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 1.95, 1.4) });
+  const coolMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.2, 1.55, 2.2) });
+  const stripGeo = new THREE.BoxGeometry(1.4, 0.4, 28);
+  const sLeft = new THREE.Mesh(stripGeo, warmMat);
+  sLeft.position.set(-10, 12, 0);
+  const sRight = new THREE.Mesh(stripGeo, warmMat);
+  sRight.position.set(10, 12, 0);
+  const sTop = new THREE.Mesh(new THREE.BoxGeometry(6, 0.5, 30), coolMat);
+  sTop.position.set(0, 18, 0);
+  envScene.add(sLeft, sRight, sTop);
+
+  // Subtle side skyline light panels
+  const winMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.85, 0.72, 0.55) });
+  const sideGeo = new THREE.BoxGeometry(0.5, 6, 32);
+  const wL = new THREE.Mesh(sideGeo, winMat);
+  wL.position.set(-22, 4, 0);
+  const wR = new THREE.Mesh(sideGeo, winMat);
+  wR.position.set(22, 4, 0);
+  envScene.add(wL, wR);
+
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  pmrem.compileEquirectangularShader();
+  const rt = pmrem.fromScene(envScene, 0.035);
+  pmrem.dispose();
+
+  domeGeo.dispose();
+  domeMat.dispose();
+  stripGeo.dispose();
+  sideGeo.dispose();
+  warmMat.dispose();
+  coolMat.dispose();
+  winMat.dispose();
+  sTop.geometry.dispose();
+
+  return rt;
+}
+
+/**
+ * 6 Richly Sculpted Multi-Part Architectural Building Geometries (unit-normalized
+ * to base 1x1x1 with y in [0, 1] so InstancedMesh scales cleanly without stretching caps).
+ */
+function buildBuildingArchetypes(): {
+  body: THREE.BufferGeometry[];
+  trim: THREE.BufferGeometry[];
+  roofLight: THREE.BufferGeometry[];
+} {
+  const body: THREE.BufferGeometry[] = [];
+  const trim: THREE.BufferGeometry[] = [];
+  const roofLight: THREE.BufferGeometry[] = [];
+
+  // 0: Stepped Setback Corporate Skyscraper (podium + mid shaft + upper crown + spire)
+  {
+    const b: THREE.BufferGeometry[] = [
+      boxGeo(1.0, 0.22, 1.0, 0, 0.11, 0),
+      boxGeo(0.86, 0.48, 0.86, 0, 0.46, 0),
+      boxGeo(0.68, 0.3, 0.68, 0, 0.85, 0),
+    ];
+    const t: THREE.BufferGeometry[] = [
+      boxGeo(1.03, 0.018, 1.03, 0, 0.22, 0),
+      boxGeo(0.89, 0.018, 0.89, 0, 0.7, 0),
+      boxGeo(0.71, 0.02, 0.71, 0, 1.0, 0),
+      boxGeo(0.42, 0.06, 0.42, 0, 1.03, 0),
+      boxGeo(0.025, 0.14, 0.025, 0, 1.12, 0),
+    ];
+    const l: THREE.BufferGeometry[] = [boxGeo(0.045, 0.018, 0.045, 0, 1.19, 0)];
+    body.push(mergeAll(b));
+    trim.push(mergeAll(t));
+    roofLight.push(mergeAll(l));
+  }
+
+  // 1: Modernist Curtain-Wall Tower with Exterior Structural Fins & Parapet
+  {
+    const b: THREE.BufferGeometry[] = [boxGeo(0.94, 1.0, 0.94, 0, 0.5, 0)];
+    const t: THREE.BufferGeometry[] = [
+      boxGeo(1.0, 0.025, 1.0, 0, 0.012, 0),
+      boxGeo(1.0, 0.032, 1.0, 0, 0.995, 0),
+      boxGeo(0.55, 0.055, 0.55, 0, 1.03, 0),
+    ];
+    // Corner architectural piers
+    for (const sx of [-0.47, 0.47]) {
+      for (const sz of [-0.47, 0.47]) {
+        t.push(boxGeo(0.075, 1.0, 0.075, sx, 0.5, sz));
+      }
+    }
+    const l: THREE.BufferGeometry[] = [boxGeo(0.98, 0.01, 0.98, 0, 0.975, 0)];
+    body.push(mergeAll(b));
+    trim.push(mergeAll(t));
+    roofLight.push(mergeAll(l));
+  }
+
+  // 2: Balcony-Tiered Urban Residential / Hotel Block with Rooftop HVAC & Water Tower
+  {
+    const b: THREE.BufferGeometry[] = [boxGeo(0.92, 0.98, 0.88, 0, 0.49, 0)];
+    const t: THREE.BufferGeometry[] = [
+      boxGeo(1.02, 0.025, 0.98, 0, 0.16, 0),
+      boxGeo(1.0, 0.015, 0.96, 0, 0.36, 0),
+      boxGeo(1.0, 0.015, 0.96, 0, 0.56, 0),
+      boxGeo(1.0, 0.015, 0.96, 0, 0.76, 0),
+      boxGeo(0.98, 0.03, 0.94, 0, 0.985, 0),
+      boxGeo(0.28, 0.07, 0.28, -0.22, 1.02, -0.1),
+      boxGeo(0.22, 0.055, 0.34, 0.22, 1.015, 0.14),
+    ];
+    const l: THREE.BufferGeometry[] = [boxGeo(0.04, 0.016, 0.04, -0.22, 1.06, -0.1)];
+    body.push(mergeAll(b));
+    trim.push(mergeAll(t));
+    roofLight.push(mergeAll(l));
+  }
+
+  // 3: Twin-Wing Office Complex with Recessed Central Atrium & Helipad Roof
+  {
+    const b: THREE.BufferGeometry[] = [
+      boxGeo(0.42, 1.0, 0.96, -0.29, 0.5, 0),
+      boxGeo(0.42, 1.0, 0.96, 0.29, 0.5, 0),
+      boxGeo(0.24, 0.92, 0.74, 0, 0.46, 0),
+    ];
+    const t: THREE.BufferGeometry[] = [
+      boxGeo(1.02, 0.025, 1.0, 0, 0.14, 0),
+      boxGeo(0.46, 0.025, 0.99, -0.29, 1.0, 0),
+      boxGeo(0.46, 0.025, 0.99, 0.29, 1.0, 0),
+      boxGeo(0.68, 0.03, 0.68, 0, 1.02, 0),
+    ];
+    const l: THREE.BufferGeometry[] = [
+      boxGeo(0.04, 0.014, 0.04, -0.45, 1.02, -0.45),
+      boxGeo(0.04, 0.014, 0.04, 0.45, 1.02, 0.45),
+    ];
+    body.push(mergeAll(b));
+    trim.push(mergeAll(t));
+    roofLight.push(mergeAll(l));
+  }
+
+  // 4: Streetwall Commercial Mid-Rise with Illuminated Ground Arcade & Entry Canopy
+  {
+    const b: THREE.BufferGeometry[] = [
+      boxGeo(1.0, 0.24, 1.0, 0, 0.12, 0),
+      boxGeo(0.95, 0.76, 0.92, 0, 0.62, 0),
+    ];
+    const t: THREE.BufferGeometry[] = [
+      boxGeo(1.08, 0.03, 1.08, 0, 0.24, 0),
+      boxGeo(1.0, 0.035, 0.98, 0, 1.0, 0),
+      boxGeo(0.62, 0.06, 0.44, 0, 1.03, 0),
+    ];
+    const l: THREE.BufferGeometry[] = [boxGeo(1.04, 0.012, 1.04, 0, 0.225, 0)];
+    body.push(mergeAll(b));
+    trim.push(mergeAll(t));
+    roofLight.push(mergeAll(l));
+  }
+
+  // 5: Tapered Landmark Supertall (skyline focal point)
+  {
+    const b: THREE.BufferGeometry[] = [
+      boxGeo(1.0, 0.38, 1.0, 0, 0.19, 0),
+      boxGeo(0.84, 0.34, 0.84, 0, 0.55, 0),
+      boxGeo(0.66, 0.28, 0.66, 0, 0.86, 0),
+    ];
+    const t: THREE.BufferGeometry[] = [
+      boxGeo(0.88, 0.018, 0.88, 0, 0.38, 0),
+      boxGeo(0.7, 0.018, 0.7, 0, 0.72, 0),
+      boxGeo(0.5, 0.06, 0.5, 0, 1.02, 0),
+      boxGeo(0.022, 0.19, 0.022, -0.08, 1.13, 0),
+      boxGeo(0.022, 0.14, 0.022, 0.08, 1.1, 0),
+    ];
+    const l: THREE.BufferGeometry[] = [
+      boxGeo(0.04, 0.016, 0.04, -0.08, 1.22, 0),
+      boxGeo(0.04, 0.016, 0.04, 0.08, 1.17, 0),
+    ];
+    body.push(mergeAll(b));
+    trim.push(mergeAll(t));
+    roofLight.push(mergeAll(l));
+  }
+
+  return { body, trim, roofLight };
+}
+
+// ── Car Physics State ────────────────────────────────────────────────────────
+type CarVisual = {
+  seed: VisualRacerSeed;
+  model: CarModel;
+  /** Base lane center offset in meters. */
+  baseLane: number;
+  /** Current lateral offset (baseLane + dynamic racing-line apex shift). */
+  lane: number;
+  laneVel: number;
+  /** True longitudinal track coordinate in meters. */
+  s: number;
+  /** Smoothed forward velocity in m/s. */
+  v: number;
+  /** Smoothed longitudinal acceleration in m/s^2. */
+  accel: number;
+  /** Smoothed target progress tracked for velocity prediction. */
+  lastTargetS: number;
+  targetVel: number;
+  /** Accumulated wheel rotation in radians. */
+  spin: number;
+  /** Sprung chassis suspension states. */
+  pitch: number;
+  pitchVel: number;
+  roll: number;
+  rollVel: number;
+  heave: number;
+  heaveVel: number;
+  steer: number;
+  slipAngle: number;
+  brakeAmount: number;
+  squatKick: number;
+  lastKeySeen: number;
+  /** Cached world coordinates for camera & lighting without GC. */
+  worldPos: THREE.Vector3;
+  heading: number;
+  roadPitch: number;
+  roadBank: number;
+  curvature: number;
+};
+
+type LampNode = {
+  s: number;
+  x: number;
+  y: number;
+  z: number;
+};
+
 export type RaceRendererOptions = {
   canvas: HTMLCanvasElement;
   racers: VisualRacerSeed[];
-  getViewState: () => SceneViewState;
   raceDistance?: number;
-  cameraMode?: CameraMode;
+  getViewState: () => SceneViewState;
   onReady?: () => void;
-  onError?: (error: Error) => void;
+  onError?: (err: unknown) => void;
   reducedMotion?: boolean;
-};
-
-type CarVisual = {
-  model: CarModel;
-  lane: number;
-  vis: number;
-  s: number;
-  lastS: number;
-  initialized: boolean;
-  finished: boolean;
-  coast: number;
-  extra: number;
-  speed: number;
-  spin: number;
-  heading: number;
-  curvature: number;
-  pos: THREE.Vector3;
 };
 
 export class RaceRenderer {
   private canvas: HTMLCanvasElement;
+  private racers: VisualRacerSeed[];
+  private raceDist: number;
+  private getViewState: () => SceneViewState;
+  private reducedMotion: boolean;
+
   private renderer: THREE.WebGLRenderer;
+  private composer: EffectComposer | null = null;
+  private bloomPass: UnrealBloomPass | null = null;
+  private isSoftwareGl = false;
+
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
-  private getViewState: () => SceneViewState;
-  private seeds: VisualRacerSeed[];
+  private envTarget: THREE.WebGLRenderTarget | null = null;
+
+  private table: TrackTable;
   private cars: CarVisual[] = [];
-  private assets: CarAssetCache;
-  private reducedMotion: boolean;
-  private lowPower: boolean;
-  private onReady?: () => void;
-  private onError?: (error: Error) => void;
+  private carAssets: CarAssetCache;
+  private lamps: LampNode[] = [];
 
-  private raceDist: number;
-  private cameraMode: CameraMode;
+  // Dynamic lights anchored to player car
+  private keyLight!: THREE.DirectionalLight;
+  private keyTarget = new THREE.Object3D();
+  private headSpotL!: THREE.SpotLight;
+  private headSpotR!: THREE.SpotLight;
+  private headTargetL = new THREE.Object3D();
+  private headTargetR = new THREE.Object3D();
+  private overheadLightA!: THREE.PointLight;
+  private overheadLightB!: THREE.PointLight;
 
-  // centreline (typed arrays for speed)
-  private sx!: Float32Array;
-  private sz!: Float32Array;
-  private sh!: Float32Array;
-  private sk!: Float32Array;
-  private samples = 0;
-  private trackLength = 0;
+  // Sky dome follows camera horizontally so horizon never shifts
+  private skyMesh!: THREE.Mesh;
 
-  private raf = 0;
-  private lastTime = 0;
-  private started = false;
-  private disposed = false;
-  private phase: ScenePhase = "countdown";
-  private snap = true;
-  private firstFrame = true;
+  // Camera state (full 3D damped + longitudinal acceleration lag)
+  private cameraMode: CameraMode = "chase";
   private instantFollow = false;
-
   private camPos = new THREE.Vector3();
   private camLook = new THREE.Vector3();
-  private tmpA = new THREE.Vector3();
-  private tmpB = new THREE.Vector3();
-  private speedNorm = 0;
-  private bank = 0;
+  private camReady = false;
+  private camLag = 0;
+  private camLatTrail = 0;
+  private camRoll = 0;
+  private currentFov = 55;
 
-  private sun!: THREE.DirectionalLight;
-  private chaseLight!: THREE.DirectionalLight;
-  private skyGroup = new THREE.Group();
-  private rain?: THREE.LineSegments;
-  private rainBase?: Float32Array;
-  private rainCount = 0;
-  private spray?: THREE.Points;
-  private sprayData?: Float32Array;
-  private sprayLife?: Float32Array;
-  private sprayCount = 0;
-  private signMaterials: THREE.MeshBasicMaterial[] = [];
+  // Reusable scratch objects (zero per-frame allocations)
+  private scratchSample: TrackSample = {
+    s: 0, x: 0, y: 0, z: 0, tx: 0, ty: 0, tz: -1, rx: 1, ry: 0, rz: 0,
+    heading: 0, curvature: 0, pitch: 0, bank: 0,
+  };
+  private scratchCamSample: TrackSample = {
+    s: 0, x: 0, y: 0, z: 0, tx: 0, ty: 0, tz: -1, rx: 1, ry: 0, rz: 0,
+    heading: 0, curvature: 0, pitch: 0, bank: 0,
+  };
+  private scratchTargetPos = new THREE.Vector3();
+  private scratchLookPos = new THREE.Vector3();
+  private scratchForward = new THREE.Vector3();
+  private scratchRight = new THREE.Vector3();
 
-  private composer: EffectComposer | null = null;
-  private bloom: UnrealBloomPass | null = null;
-  private fxaa: ShaderPass | null = null;
-  private cine: ShaderPass | null = null;
-  private bloomOn = false;
-  private fxaaOn = false;
-  private shadowsOn = false;
+  // Disposal tracking
+  private disposables: { dispose(): void }[] = [];
+  private rafId = 0;
+  private timerId = 0;
+  private disposed = false;
+  private contextLost = false;
+  private lastTime = 0;
+  private elapsed = 0;
+  private resizeObserver: ResizeObserver | null = null;
 
-  private currentRatio = 1;
-  private ratioCap = 2;
-  private frameAccum = 0;
-  private frameCount = 0;
-  private envTarget?: THREE.WebGLRenderTarget;
-  private resizeObserver?: ResizeObserver;
-  private onWindowResize?: () => void;
-  private onContextLost?: (event: Event) => void;
+  private onContextLostBound: (e: Event) => void;
+  private onContextRestoredBound: () => void;
 
   constructor(options: RaceRendererOptions) {
     this.canvas = options.canvas;
+    this.racers = options.racers;
+    this.raceDist = Math.max(600, options.raceDistance ?? 180 * METERS_PER_CHAR);
     this.getViewState = options.getViewState;
-    this.seeds = options.racers;
-    this.onReady = options.onReady;
-    this.onError = options.onError;
     this.reducedMotion = Boolean(options.reducedMotion);
-    this.cameraMode = options.cameraMode ?? "chase";
-    this.raceDist = Math.max(240, options.raceDistance ?? 1500);
 
-    const coarse = typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
-    const cores = typeof navigator !== "undefined" ? navigator.hardwareConcurrency || 8 : 8;
-    this.lowPower = coarse || cores <= 4;
-
-    this.renderer = new THREE.WebGLRenderer({
+    // Probe WebGL renderer capabilities cleanly
+    const probe = new THREE.WebGLRenderer({
       canvas: this.canvas,
-      antialias: false, // FXAA handles it so we can keep the pixel budget
-      alpha: false,
+      antialias: true,
       powerPreference: "high-performance",
+      alpha: false,
       stencil: false,
-      depth: true,
     });
+    this.renderer = probe;
+    this.isSoftwareGl = detectSoftwareGl(this.renderer.getContext());
+
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
-    this.renderer.setClearColor(FOG_COLOR, 1);
-    this.ratioCap = this.lowPower ? 1.15 : 1.75;
-    this.currentRatio = Math.min(window.devicePixelRatio || 1, this.ratioCap);
-    this.renderer.setPixelRatio(this.currentRatio);
-
-    this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.FogExp2(FOG_COLOR, 0.0044);
-    this.camera = new THREE.PerspectiveCamera(62, 16 / 9, 0.25, 2400);
-
-    this.assets = new CarAssetCache();
-
-    this.buildTrack();
-    this.buildComposer();
-    this.buildEnvironmentMap();
-    this.buildWorld();
-    this.buildCars();
-    this.buildWeather();
-
-    this.shadowsOn = !this.lowPower;
-    this.renderer.shadowMap.enabled = this.shadowsOn;
+    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
-    this.onContextLost = (event: Event) => {
-      event.preventDefault();
-      this.fatal(new Error("WebGL context lost"));
-    };
-    this.canvas.addEventListener("webglcontextlost", this.onContextLost, false);
-    this.onWindowResize = () => this.resize();
-    window.addEventListener("resize", this.onWindowResize, { passive: true });
-    if (typeof ResizeObserver !== "undefined") {
-      this.resizeObserver = new ResizeObserver(() => this.resize());
-      this.resizeObserver.observe(this.canvas);
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0x090e1a);
+    this.scene.fog = new THREE.FogExp2(0x0a101e, 0.00215);
+
+    this.camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.25, 920);
+    this.camera.rotation.order = "YXZ";
+
+    // Build track spine with elevation & banking
+    const sStart = -LEAD_TAIL;
+    const sEnd = START_OFFSET + this.raceDist + RUNOUT;
+    this.table = buildTrackTable(sStart, sEnd, 1);
+
+    // Environment reflections & lighting
+    this.envTarget = buildNightCityEnvironment(this.renderer);
+    this.scene.environment = this.envTarget.texture;
+    this.buildSkyAndGround();
+    this.buildLighting();
+
+    // Build world: road, barriers, streetlights, gantries, bridges, cityscape
+    const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+    this.buildExpressway(sStart, sEnd, maxAniso);
+    this.buildStreetlights(sStart, sEnd);
+    this.buildGantriesAndOverpasses(sStart, sEnd);
+    this.buildCityscape(sStart, sEnd, maxAniso);
+
+    // Build cars with grounded suspension rigs (NO particle trails!)
+    this.carAssets = new CarAssetCache();
+    this.buildCars();
+
+    // Post-processing on real GPUs only (calibrated bloom + ACES OutputPass)
+    if (!this.isSoftwareGl) {
+      const w = Math.max(1, this.canvas.clientWidth || window.innerWidth);
+      const h = Math.max(1, this.canvas.clientHeight || window.innerHeight);
+      this.composer = new EffectComposer(this.renderer);
+      this.composer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      this.composer.addPass(new RenderPass(this.scene, this.camera));
+      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w / 2, h / 2), 0.36, 0.34, 0.94);
+      this.composer.addPass(this.bloomPass);
+      this.composer.addPass(new OutputPass());
     }
+
+    this.onContextLostBound = (e: Event) => {
+      e.preventDefault();
+      this.contextLost = true;
+    };
+    this.onContextRestoredBound = () => {
+      this.contextLost = false;
+    };
+    this.canvas.addEventListener("webglcontextlost", this.onContextLostBound, false);
+    this.canvas.addEventListener("webglcontextrestored", this.onContextRestoredBound, false);
+
     this.resize();
+    if (typeof ResizeObserver !== "undefined" && this.canvas.parentElement) {
+      this.resizeObserver = new ResizeObserver(() => this.resize());
+      this.resizeObserver.observe(this.canvas.parentElement);
+    }
+
+    // Prime initial frame so car & camera start settled on grid
+    this.stepFrame(0.016, true);
+    options.onReady?.();
 
     this.lastTime = performance.now();
-    this.raf = requestAnimationFrame(this.animate);
+    this.scheduleNext();
   }
 
-  // ── centreline ────────────────────────────────────────────────────────────
-  private buildTrack(): void {
-    const rnd = mulberry32(20260419);
-    type Seg = { len: number; curv: number };
-    const segs: Seg[] = [{ len: 80, curv: 0 }];
-    let heading = 0;
-    let total = 80;
-    let guard = 0;
-    const target = this.raceDist + 140;
-
-    while (total < target && guard < 400) {
-      guard += 1;
-      let dir = rnd() < 0.5 ? 1 : -1;
-      if (heading > 0.5) dir = -1;
-      else if (heading < -0.5) dir = 1;
-      const radius = 26 + rnd() * 56;
-      const maxAngle = heading * dir > 0 ? 34 : 62;
-      const angle = ((14 + rnd() * maxAngle) * Math.PI) / 180;
-      const arc = radius * angle;
-      segs.push({ len: arc, curv: dir / radius });
-      heading += dir * angle;
-      total += arc;
-
-      const straight = 42 + rnd() * 76;
-      segs.push({ len: straight, curv: 0 });
-      total += straight;
-
-      if (rnd() < 0.24) {
-        const r2 = 22 + rnd() * 16;
-        const a2 = ((16 + rnd() * 16) * Math.PI) / 180;
-        segs.push({ len: r2 * a2, curv: -dir / r2 });
-        heading -= dir * a2;
-        total += r2 * a2;
-        const r3 = 22 + rnd() * 16;
-        segs.push({ len: r3 * a2, curv: dir / r3 });
-        heading += dir * a2;
-        total += r3 * a2;
-        const s2 = 36 + rnd() * 40;
-        segs.push({ len: s2, curv: 0 });
-        total += s2;
-      }
-    }
-    segs.push({ len: 120, curv: 0 });
-
-    const count = Math.max(16, Math.ceil(segs.reduce((a, s) => a + s.len, 0) / DS) + 2);
-    this.sx = new Float32Array(count);
-    this.sz = new Float32Array(count);
-    this.sh = new Float32Array(count);
-    this.sk = new Float32Array(count);
-
-    let x = 0;
-    let z = START_Z;
-    let h = 0;
-    let i = 0;
-    const push = (curv: number) => {
-      if (i >= count) return;
-      this.sx[i] = x;
-      this.sz[i] = z;
-      this.sh[i] = h;
-      this.sk[i] = curv;
-      i += 1;
-    };
-    for (const seg of segs) {
-      const steps = Math.max(1, Math.round(seg.len / DS));
-      const ds = seg.len / steps;
-      for (let k = 0; k < steps && i < count; k += 1) {
-        push(seg.curv);
-        h += seg.curv * ds;
-        x += Math.sin(h) * ds;
-        z -= Math.cos(h) * ds;
-      }
-    }
-    push(0);
-    this.samples = i;
-    this.trackLength = (this.samples - 1) * DS;
+  private trackDisposable<T extends { dispose(): void }>(d: T): T {
+    this.disposables.push(d);
+    return d;
   }
 
-  private sampleAt(s: number, outPos: THREE.Vector3): { heading: number; curvature: number } {
-    const maxS = this.trackLength;
-    const clamped = Math.max(0, Math.min(maxS, s));
-    const f = clamped / DS;
-    const i = Math.min(this.samples - 2, Math.floor(f));
-    const t = f - i;
-    const x0 = this.sx[i];
-    const x1 = this.sx[i + 1];
-    const z0 = this.sz[i];
-    const z1 = this.sz[i + 1];
-    const h0 = this.sh[i];
-    const h1 = this.sh[i + 1];
-    outPos.set(x0 + (x1 - x0) * t, 0, z0 + (z1 - z0) * t);
-    return { heading: h0 + (h1 - h0) * t, curvature: this.sk[i] + (this.sk[i + 1] - this.sk[i]) * t };
-  }
-
-  private rightVector(heading: number, out: THREE.Vector3): THREE.Vector3 {
-    return out.set(Math.cos(heading), 0, Math.sin(heading));
-  }
-
-  private forwardVector(heading: number, out: THREE.Vector3): THREE.Vector3 {
-    return out.set(Math.sin(heading), 0, -Math.cos(heading));
-  }
-
-  // ── post processing ───────────────────────────────────────────────────────
-  private buildComposer(): void {
-    try {
-      const composer = new EffectComposer(this.renderer);
-      composer.addPass(new RenderPass(this.scene, this.camera));
-
-      const bloom = new UnrealBloomPass(new THREE.Vector2(1280, 720), 0.52, 0.65, 0.78);
-      composer.addPass(bloom);
-      this.bloom = bloom;
-      this.bloomOn = !this.lowPower;
-
-      const fxaa = new ShaderPass(FXAAShader);
-      composer.addPass(fxaa);
-      this.fxaa = fxaa;
-      this.fxaaOn = true;
-
-      const cine = new ShaderPass({
-        uniforms: {
-          tDiffuse: { value: null },
-          uTime: { value: 0 },
-          uVignette: { value: 1.04 },
-          uAberration: { value: 0.0014 },
-          uGrain: { value: 0.028 },
-          uSpeed: { value: 0 },
-        },
-        vertexShader: `varying vec2 vUvC; void main(){ vUvC = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  // ── Sky, Distant Harbor Water & Horizon ───────────────────────────────────
+  private buildSkyAndGround(): void {
+    const skyGeo = this.trackDisposable(new THREE.SphereGeometry(780, 32, 20));
+    const skyMat = this.trackDisposable(
+      new THREE.ShaderMaterial({
+        side: THREE.BackSide,
+        depthWrite: false,
+        fog: false,
+        uniforms: {},
+        vertexShader: `
+          varying vec3 vDir;
+          void main() {
+            vDir = normalize(position);
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
         fragmentShader: `
-          uniform sampler2D tDiffuse;
-          uniform float uTime;
-          uniform float uVignette;
-          uniform float uAberration;
-          uniform float uGrain;
-          uniform float uSpeed;
-          varying vec2 vUvC;
-          float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-          void main(){
-            vec2 uv = vUvC;
-            vec2 d = uv - 0.5;
-            float r2 = dot(d, d);
-            float ab = uAberration * (1.0 + uSpeed * 2.2);
-            vec3 col;
-            col.r = texture2D(tDiffuse, uv + d * ab).r;
-            col.g = texture2D(tDiffuse, uv).g;
-            col.b = texture2D(tDiffuse, uv - d * ab).b;
-            float vig = smoothstep(0.95, 0.18, r2 * uVignette);
-            col *= mix(0.66, 1.0, vig);
-            float g = hash(uv * vec2(1024.0, 768.0) + fract(uTime) * 91.7) - 0.5;
-            col += g * uGrain;
+          varying vec3 vDir;
+          float hash(vec2 p) {
+            return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+          }
+          void main() {
+            float y = vDir.y;
+            vec3 zenith = vec3(0.025, 0.042, 0.095);
+            vec3 midSky = vec3(0.055, 0.09, 0.175);
+            vec3 horizon = vec3(0.115, 0.145, 0.225);
+            vec3 cityHaze = vec3(0.24, 0.18, 0.16);
+
+            vec3 col = mix(horizon, midSky, smoothstep(0.0, 0.26, max(y, 0.0)));
+            col = mix(col, zenith, smoothstep(0.22, 0.78, max(y, 0.0)));
+
+            // Warm metropolitan light pollution near skyline
+            float hazeBand = exp(-pow((y - 0.018) * 11.5, 2.0));
+            col += cityHaze * hazeBand * 0.42;
+
+            // Subtle moonlight glow in upper left sky
+            vec3 moonDir = normalize(vec3(-0.42, 0.48, -0.77));
+            float moonDot = max(dot(vDir, moonDir), 0.0);
+            col += vec3(0.32, 0.44, 0.68) * pow(moonDot, 16.0) * 0.28;
+            col += vec3(0.85, 0.92, 1.0) * smoothstep(0.9992, 0.9997, moonDot) * 0.9;
+
+            // Crisp sparse zenith stars
+            if (y > 0.18) {
+              vec2 grid = floor(vDir.xz / max(0.25, y) * 180.0);
+              float st = hash(grid);
+              if (st > 0.994) {
+                float bright = smoothstep(0.18, 0.55, y) * (0.3 + 0.7 * fract(st * 173.3));
+                col += vec3(0.82, 0.89, 1.0) * bright * 0.55;
+              }
+            }
+
+            if (y < 0.0) {
+              col = mix(horizon * 0.45, vec3(0.025, 0.035, 0.06), smoothstep(0.0, -0.2, y));
+            }
             gl_FragColor = vec4(col, 1.0);
-          }`,
-      });
-      composer.addPass(cine);
-      this.cine = cine;
-
-      composer.addPass(new OutputPass());
-      this.composer = composer;
-    } catch (error) {
-      console.warn("[speedracer] post processing unavailable", error);
-      this.composer = null;
-      this.bloom = null;
-      this.fxaa = null;
-      this.cine = null;
-    }
-  }
-
-  // ── environment map ───────────────────────────────────────────────────────
-  private buildEnvironmentMap(): void {
-    const env = new THREE.Scene();
-    env.background = new THREE.Color(0x0c1326);
-    const panel = (color: number, x: number, y: number, z: number, w: number, h: number, rx = 0, ry = 0) => {
-      const mesh = new THREE.Mesh(
-        new THREE.PlaneGeometry(w, h),
-        new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, toneMapped: false }),
-      );
-      mesh.position.set(x, y, z);
-      mesh.rotation.set(rx, ry, 0);
-      env.add(mesh);
-    };
-    // Warm sodium streetlamps overhead + cyan/magenta city neon reflections on flanks
-    panel(0xffd79a, -9, 14, -4, 18, 6, Math.PI / 2, 0);
-    panel(0xffd79a, 9, 14, 4, 18, 6, Math.PI / 2, 0);
-    panel(0xfff0d8, 0, 18, 0, 28, 8, Math.PI / 2, 0);
-    panel(0xff2d7a, -15, 6, -2, 12, 16, 0, Math.PI / 2);
-    panel(0x22e5ff, 15, 6, -2, 12, 16, 0, -Math.PI / 2);
-    panel(0x3a68ff, 0, 5, -20, 36, 14);
-    panel(0x9ab0d8, 0, 0, 0, 50, 50, -Math.PI / 2, 0);
-    panel(0xff8a2a, -9, 10, -15, 8, 7);
-    panel(0x7ce8ff, 0, 12, 19, 24, 12);
-
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    try {
-      const target = pmrem.fromScene(env, 0.035, 0.1, 90);
-      this.envTarget = target;
-      this.scene.environment = target.texture;
-    } catch (error) {
-      console.warn("[speedracer] env map failed", error);
-    } finally {
-      pmrem.dispose();
-      env.traverse((obj) => {
-        if (obj instanceof THREE.Mesh) {
-          obj.geometry.dispose();
-          const m = obj.material;
-          if (Array.isArray(m)) m.forEach((x) => x.dispose());
-          else m.dispose();
-        }
-      });
-    }
-  }
-
-  // ── hyper-realistic road & architectural textures ─────────────────────────
-  private roadTextures(): { map: THREE.Texture; roughnessMap: THREE.Texture } {
-    const S = 1024;
-    const ctx = ctx2d(S, S);
-    const rCtx = ctx2d(S, S);
-
-    // Base dark wet basalt asphalt
-    ctx.fillStyle = "#0b0d13";
-    ctx.fillRect(0, 0, S, S);
-
-    // Base damp roughness (medium-low roughness ~115/255 = 0.45)
-    rCtx.fillStyle = "rgb(118,118,118)";
-    rCtx.fillRect(0, 0, S, S);
-
-    const rnd = mulberry32(90210);
-
-    // Course asphalt stone aggregate & micro-variation
-    for (let i = 0; i < 6500; i += 1) {
-      const gx = rnd() * S;
-      const gy = rnd() * S;
-      const rad = 0.6 + rnd() * 2.2;
-      const v = 14 + Math.floor(rnd() * 28);
-      ctx.fillStyle = `rgba(${v},${v + 2},${v + 7},${0.22 + rnd() * 0.38})`;
-      ctx.fillRect(gx, gy, rad, rad * 1.4);
-    }
-
-    // Wet puddles & glossy tire tracks on roughnessMap (dark = mirror-like low roughness)
-    const xFor = (x: number) => (x / ROAD_WIDTH + 0.5) * S;
-    for (const laneX of [-7.2, -2.4, 2.4, 7.2]) {
-      for (const trackOffset of [-0.75, 0.75]) {
-        const cx = xFor(laneX + trackOffset);
-        const g = ctx.createLinearGradient(cx - 28, 0, cx + 28, 0);
-        g.addColorStop(0, "rgba(15,20,30,0)");
-        g.addColorStop(0.5, "rgba(6,8,14,0.42)");
-        g.addColorStop(1, "rgba(15,20,30,0)");
-        ctx.fillStyle = g;
-        ctx.fillRect(cx - 28, 0, 56, S);
-
-        const rg = rCtx.createLinearGradient(cx - 32, 0, cx + 32, 0);
-        rg.addColorStop(0, "rgba(25,25,25,0)");
-        rg.addColorStop(0.5, "rgba(18,18,18,0.82)");
-        rg.addColorStop(1, "rgba(25,25,25,0)");
-        rCtx.fillStyle = rg;
-        rCtx.fillRect(cx - 32, 0, 64, S);
-      }
-    }
-
-    // Organic rain puddles scattered across the road surface
-    for (let p = 0; p < 28; p += 1) {
-      const px = (0.08 + rnd() * 0.84) * S;
-      const py = rnd() * S;
-      const rx = 26 + rnd() * 68;
-      const ry = 45 + rnd() * 120;
-      const pg = rCtx.createRadialGradient(px, py, 4, px, py, Math.max(rx, ry));
-      pg.addColorStop(0, "rgba(12,12,12,0.92)");
-      pg.addColorStop(0.65, "rgba(24,24,24,0.55)");
-      pg.addColorStop(1, "rgba(118,118,118,0)");
-      rCtx.save();
-      rCtx.translate(px, py);
-      rCtx.scale(rx / Math.max(rx, ry), ry / Math.max(rx, ry));
-      rCtx.fillStyle = pg;
-      rCtx.beginPath();
-      rCtx.arc(0, 0, Math.max(rx, ry), 0, Math.PI * 2);
-      rCtx.fill();
-      rCtx.restore();
-    }
-
-    // Bitumen tar-sealed road cracks & expansion joints
-    ctx.strokeStyle = "rgba(3,4,7,0.72)";
-    rCtx.strokeStyle = "rgba(15,15,15,0.85)";
-    for (let c = 0; c < 14; c += 1) {
-      ctx.lineWidth = 1.5 + rnd() * 2;
-      rCtx.lineWidth = 3;
-      let cx = rnd() * S;
-      let cy = rnd() * S;
-      ctx.beginPath();
-      rCtx.beginPath();
-      ctx.moveTo(cx, cy);
-      rCtx.moveTo(cx, cy);
-      for (let s = 0; s < 8; s += 1) {
-        cx += (rnd() - 0.5) * 34;
-        cy += 22 + rnd() * 38;
-        ctx.lineTo(cx, cy);
-        rCtx.lineTo(cx, cy);
-      }
-      ctx.stroke();
-      rCtx.stroke();
-    }
-
-    // Shoulder rumble strips + drainage grating outside the fog lines
-    for (const side of [-1, 1]) {
-      const sx = xFor(side * 10.55);
-      ctx.fillStyle = "rgba(255,180,48,0.28)";
-      for (let y = 0; y < S; y += 32) {
-        ctx.fillRect(sx - 9, y, 18, 12);
-      }
-    }
-
-    // Crisp white outer fog lines
-    ctx.fillStyle = "rgba(232,240,255,0.82)";
-    rCtx.fillStyle = "rgb(145,145,145)";
-    for (const x of [-10.15, 10.15]) {
-      ctx.fillRect(xFor(x) - 5, 0, 10, S);
-      rCtx.fillRect(xFor(x) - 5, 0, 10, S);
-    }
-
-    // Double amber-yellow highway center line
-    const center = xFor(0);
-    ctx.fillStyle = "rgba(246,182,42,0.88)";
-    ctx.fillRect(center - 9, 0, 5, S);
-    ctx.fillRect(center + 4, 0, 5, S);
-
-    // Dashed lane dividers + reflective cat's-eye studs
-    ctx.fillStyle = "rgba(226,236,255,0.76)";
-    for (const x of [-4.8, 4.8]) {
-      const lx = xFor(x);
-      ctx.fillRect(lx - 4, 40, 8, 220);
-      ctx.fillRect(lx - 4, 552, 8, 220);
-      // Cat's-eye reflector between dashes
-      ctx.fillStyle = "#7ce8ff";
-      ctx.fillRect(lx - 5, 390, 10, 16);
-      ctx.fillRect(lx - 5, 902, 10, 16);
-      ctx.fillStyle = "rgba(226,236,255,0.76)";
-    }
-
-    const aniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
-    const map = new THREE.CanvasTexture(ctx.canvas);
-    map.wrapS = THREE.ClampToEdgeWrapping;
-    map.wrapT = THREE.RepeatWrapping;
-    map.colorSpace = THREE.SRGBColorSpace;
-    map.anisotropy = aniso;
-
-    const roughnessMap = new THREE.CanvasTexture(rCtx.canvas);
-    roughnessMap.wrapS = THREE.ClampToEdgeWrapping;
-    roughnessMap.wrapT = THREE.RepeatWrapping;
-    roughnessMap.anisotropy = aniso;
-
-    return { map, roughnessMap };
-  }
-
-  private sidewalkTexture(): THREE.Texture {
-    const S = 512;
-    const ctx = ctx2d(S, S);
-    ctx.fillStyle = "#121621";
-    ctx.fillRect(0, 0, S, S);
-    const rnd = mulberry32(8181);
-    for (let i = 0; i < 1800; i += 1) {
-      const v = 20 + Math.floor(rnd() * 22);
-      ctx.fillStyle = `rgba(${v},${v + 3},${v + 8},0.35)`;
-      ctx.fillRect(rnd() * S, rnd() * S, 2, 2);
-    }
-    // Concrete paving slab grid + drainage channel
-    ctx.strokeStyle = "rgba(4,6,11,0.75)";
-    ctx.lineWidth = 3;
-    for (let y = 0; y < S; y += 64) {
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(S, y);
-      ctx.stroke();
-    }
-    for (let x = 0; x < S; x += 128) {
-      ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, S);
-      ctx.stroke();
-    }
-    // Tactile yellow curb strip on inner edge
-    ctx.fillStyle = "rgba(235,178,42,0.55)";
-    ctx.fillRect(0, 0, 22, S);
-    ctx.fillRect(S - 22, 0, 22, S);
-
-    const t = new THREE.CanvasTexture(ctx.canvas);
-    t.wrapS = THREE.ClampToEdgeWrapping;
-    t.wrapT = THREE.RepeatWrapping;
-    t.colorSpace = THREE.SRGBColorSpace;
-    t.anisotropy = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
-    return t;
-  }
-
-  private asphaltNormal(): THREE.Texture {
-    const size = 256;
-    const height = new Float32Array(size * size);
-    const rnd = mulberry32(4242);
-    for (let i = 0; i < height.length; i += 1) height[i] = rnd();
-    const blurred = new Float32Array(size * size);
-    for (let y = 0; y < size; y += 1) {
-      for (let x = 0; x < size; x += 1) {
-        let sum = 0;
-        for (let dy = -1; dy <= 1; dy += 1) {
-          for (let dx = -1; dx <= 1; dx += 1) {
-            sum += height[((y + dy + size) % size) * size + ((x + dx + size) % size)];
           }
-        }
-        blurred[y * size + x] = sum / 9;
-      }
-    }
-    const ctx = ctx2d(size, size);
-    const img = ctx.createImageData(size, size);
-    const strength = 2.8;
-    for (let y = 0; y < size; y += 1) {
-      for (let x = 0; x < size; x += 1) {
-        const l = blurred[y * size + ((x - 1 + size) % size)];
-        const r = blurred[y * size + ((x + 1) % size)];
-        const u = blurred[((y - 1 + size) % size) * size + x];
-        const d = blurred[((y + 1) % size) * size + x];
-        const nx = (l - r) * strength;
-        const ny = (u - d) * strength;
-        const nz = 1;
-        const len = Math.sqrt(nx * nx + ny * ny + nz * nz);
-        const o = (y * size + x) * 4;
-        img.data[o] = ((nx / len) * 0.5 + 0.5) * 255;
-        img.data[o + 1] = ((ny / len) * 0.5 + 0.5) * 255;
-        img.data[o + 2] = ((nz / len) * 0.5 + 0.5) * 255;
-        img.data[o + 3] = 255;
-      }
-    }
-    ctx.putImageData(img, 0, 0);
-    const t = new THREE.CanvasTexture(ctx.canvas);
-    t.wrapS = THREE.RepeatWrapping;
-    t.wrapT = THREE.RepeatWrapping;
-    t.repeat.set(8, 8);
-    return t;
-  }
-
-  private kerbTexture(): THREE.Texture {
-    const ctx = ctx2d(64, 256);
-    for (let i = 0; i < 16; i += 1) {
-      ctx.fillStyle = i % 2 === 0 ? "#eef1f7" : "#d92030";
-      ctx.fillRect(0, i * 16, 64, 16);
-      // subtle grime along the inner lip
-      ctx.fillStyle = "rgba(0,0,0,0.22)";
-      ctx.fillRect(0, i * 16, 12, 16);
-    }
-    const t = new THREE.CanvasTexture(ctx.canvas);
-    t.wrapS = THREE.ClampToEdgeWrapping;
-    t.wrapT = THREE.RepeatWrapping;
-    t.colorSpace = THREE.SRGBColorSpace;
-    return t;
-  }
-
-  private chevronTexture(): THREE.Texture {
-    const ctx = ctx2d(256, 128);
-    ctx.fillStyle = "#0b0d12";
-    ctx.fillRect(0, 0, 256, 128);
-    ctx.strokeStyle = "#ffe14d";
-    ctx.lineWidth = 22;
-    for (let x = -64; x < 320; x += 84) {
-      ctx.beginPath();
-      ctx.moveTo(x, 12);
-      ctx.lineTo(x + 42, 64);
-      ctx.lineTo(x, 116);
-      ctx.stroke();
-    }
-    ctx.strokeStyle = "#ff5c2a";
-    ctx.lineWidth = 6;
-    ctx.strokeRect(4, 4, 248, 120);
-    const t = new THREE.CanvasTexture(ctx.canvas);
-    t.colorSpace = THREE.SRGBColorSpace;
-    return t;
-  }
-
-  private checkerTexture(): THREE.Texture {
-    const ctx = ctx2d(256, 64);
-    const cell = 32;
-    for (let y = 0; y < 2; y += 1) {
-      for (let x = 0; x < 8; x += 1) {
-        ctx.fillStyle = (x + y) % 2 === 0 ? "#f2f4f8" : "#090b10";
-        ctx.fillRect(x * cell, y * cell, cell, cell);
-      }
-    }
-    const t = new THREE.CanvasTexture(ctx.canvas);
-    t.colorSpace = THREE.SRGBColorSpace;
-    return t;
-  }
-
-  private signMaterial(text: string, color: string, accent: string, subText = "MIDNIGHT CIRCUIT"): THREE.MeshBasicMaterial {
-    const ctx = ctx2d(768, 224);
-    // Dark highway sign board backing with metallic frame
-    ctx.fillStyle = "rgba(7, 12, 22, 0.92)";
-    ctx.fillRect(8, 8, 752, 208);
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 5;
-    ctx.strokeRect(12, 12, 744, 200);
-
-    // Top sub-header
-    ctx.font = `700 22px "Arial", sans-serif`;
-    ctx.fillStyle = "rgba(220,235,255,0.78)";
-    ctx.textAlign = "left";
-    ctx.fillText(subText, 36, 44);
-
-    // Main title
-    const fs = 88;
-    ctx.font = `italic 900 ${fs}px "Arial Black", Impact, sans-serif`;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.lineJoin = "round";
-    ctx.shadowColor = color;
-    ctx.shadowBlur = 32;
-    ctx.lineWidth = 8;
-    ctx.strokeStyle = color;
-    ctx.strokeText(text, 384, 122);
-    ctx.shadowBlur = 12;
-    ctx.fillStyle = accent;
-    ctx.fillText(text, 384, 122);
-
-    // Bottom lane arrows
-    ctx.shadowBlur = 18;
-    ctx.fillStyle = color;
-    ctx.fillRect(36, 184, 696, 6);
-    const t = new THREE.CanvasTexture(ctx.canvas);
-    t.colorSpace = THREE.SRGBColorSpace;
-    const mat = new THREE.MeshBasicMaterial({
-      map: t,
-      transparent: true,
-      depthWrite: false,
-      toneMapped: false,
-      side: THREE.DoubleSide,
-      fog: false,
-    });
-    this.signMaterials.push(mat);
-    return mat;
-  }
-
-  /**
-   * 1024×1024 architectural curtain-wall skyscraper textures with realistic
-   * interior room depth, ceiling light strips, window mullions, spandrel glass
-   * bands, structural columns, and lit street-level retail storefronts.
-   */
-  private buildingMaterials(): THREE.MeshStandardMaterial[] {
-    const aniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
-    return FACADE_PALETTES.map((p, index) => {
-      const S = 1024;
-      const albedo = ctx2d(S, S);
-      const emissive = ctx2d(S, S);
-
-      albedo.fillStyle = p.baseWall;
-      albedo.fillRect(0, 0, S, S);
-      emissive.fillStyle = "#000000";
-      emissive.fillRect(0, 0, S, S);
-
-      const rnd = mulberry32(7200 + index * 131);
-      const cols = 16;
-      const rows = 24;
-      const cw = S / cols;
-      const ch = S / rows;
-
-      for (let row = 0; row < rows; row += 1) {
-        const isGroundLobby = row >= rows - 2;
-        const isMechanicalFloor = row === 6 || row === 15;
-        // Horizontal spandrel slab between floors
-        albedo.fillStyle = p.spandrel;
-        albedo.fillRect(0, row * ch, S, ch * 0.24);
-
-        // Entire floor office lighting streak probability
-        const floorStreak = rnd() < 0.25;
-
-        for (let col = 0; col < cols; col += 1) {
-          const x = col * cw;
-          const y = row * ch;
-          const padX = cw * 0.11;
-          const padY = ch * 0.24;
-          const ww = cw - padX * 2;
-          const wh = ch - padY - ch * 0.08;
-
-          if (isMechanicalFloor) {
-            // Dark louvered mechanical floor with subtle amber/cyan indicator strip
-            albedo.fillStyle = "#05070d";
-            albedo.fillRect(x + padX, y + padY, ww, wh);
-            if (col % 4 === 0) {
-              emissive.fillStyle = p.accentStrip;
-              emissive.globalAlpha = 0.45;
-              emissive.fillRect(x + padX, y + padY + wh * 0.42, ww, 3);
-              emissive.globalAlpha = 1;
-            }
-            continue;
-          }
-
-          const lit = isGroundLobby ? rnd() < 0.85 : floorStreak ? rnd() < 0.82 : rnd() < p.litChance;
-          if (lit) {
-            const useCool = rnd() < 0.36;
-            const pool = useCool ? p.coolRooms : p.warmRooms;
-            const roomCol = pool[Math.floor(rnd() * pool.length)];
-            const brightness = isGroundLobby ? 0.92 : 0.48 + rnd() * 0.52;
-
-            // Interior depth gradient (bright ceiling fluorescent, darker floor)
-            const grad = emissive.createLinearGradient(x, y + padY, x, y + padY + wh);
-            grad.addColorStop(0, roomCol);
-            grad.addColorStop(0.55, roomCol);
-            grad.addColorStop(1, "#141824");
-
-            emissive.save();
-            emissive.globalAlpha = brightness;
-            emissive.fillStyle = grad;
-            emissive.fillRect(x + padX, y + padY, ww, wh);
-
-            // Ceiling light fixture bar inside the room
-            emissive.fillStyle = "#ffffff";
-            emissive.globalAlpha = brightness * 0.85;
-            emissive.fillRect(x + padX + ww * 0.12, y + padY + 2, ww * 0.76, 3);
-
-            // Occasional Venetian blinds / interior partition silhouette
-            if (!isGroundLobby && rnd() < 0.35) {
-              emissive.fillStyle = "rgba(6, 9, 16, 0.55)";
-              emissive.fillRect(x + padX, y + padY, ww, wh * (0.3 + rnd() * 0.4));
-            }
-            emissive.restore();
-
-            albedo.fillStyle = "#1a2538";
-            albedo.fillRect(x + padX, y + padY, ww, wh);
-          } else {
-            // Unlit reflective dark glass pane
-            const darkGrad = albedo.createLinearGradient(x, y + padY, x, y + padY + wh);
-            darkGrad.addColorStop(0, "#0f1726");
-            darkGrad.addColorStop(1, "#070b14");
-            albedo.fillStyle = darkGrad;
-            albedo.fillRect(x + padX, y + padY, ww, wh);
-          }
-
-          // Vertical window mullion sub-divider
-          albedo.fillStyle = p.mullion;
-          albedo.fillRect(x + cw * 0.5 - 1, y + padY, 2, wh);
-        }
-      }
-
-      // Heavy structural steel pilasters every 4 columns
-      albedo.fillStyle = "#04060b";
-      emissive.fillStyle = "#000000";
-      for (let col = 0; col <= cols; col += 4) {
-        albedo.fillRect(col * cw - 4, 0, 8, S);
-        emissive.fillRect(col * cw - 4, 0, 8, S);
-      }
-
-      const map = new THREE.CanvasTexture(albedo.canvas);
-      map.wrapS = THREE.RepeatWrapping;
-      map.wrapT = THREE.RepeatWrapping;
-      map.colorSpace = THREE.SRGBColorSpace;
-      map.anisotropy = aniso;
-
-      const emMap = new THREE.CanvasTexture(emissive.canvas);
-      emMap.wrapS = THREE.RepeatWrapping;
-      emMap.wrapT = THREE.RepeatWrapping;
-      emMap.colorSpace = THREE.SRGBColorSpace;
-      emMap.anisotropy = aniso;
-
-      return new THREE.MeshStandardMaterial({
-        map,
-        emissiveMap: emMap,
-        emissive: 0xffffff,
-        emissiveIntensity: p.glow,
-        roughness: 0.32,
-        metalness: 0.68,
-        envMapIntensity: 0.9,
-      });
-    });
-  }
-
-  /**
-   * Build a multi-tiered skyscraper prototype geometry with world-space UVs so
-   * windows never stretch regardless of tower height or footprint.
-   */
-  private createSkyscraperArchetype(style: number): { facade: THREE.BufferGeometry; trim: THREE.BufferGeometry } {
-    const facadeParts: THREE.BufferGeometry[] = [];
-    const trimParts: THREE.BufferGeometry[] = [];
-
-    const addTier = (w: number, h: number, d: number, yCenter: number, withLedge = true) => {
-      const g = new THREE.BoxGeometry(w, h, d);
-      // Scale UVs in metres so each window cell is ~3.2m wide × 3.8m tall
-      const uv = g.getAttribute("uv") as THREE.BufferAttribute;
-      const nor = g.getAttribute("normal") as THREE.BufferAttribute;
-      for (let i = 0; i < uv.count; i += 1) {
-        const nx = Math.abs(nor.getX(i));
-        const ny = Math.abs(nor.getY(i));
-        if (ny > 0.5) {
-          uv.setXY(i, 0.02, 0.02); // dark roof
-        } else {
-          const span = nx > 0.5 ? d : w;
-          uv.setXY(i, uv.getX(i) * (span / 32), uv.getY(i) * (h / 48));
-        }
-      }
-      uv.needsUpdate = true;
-      g.translate(0, yCenter, 0);
-      facadeParts.push(nonIndexed(g));
-
-      if (withLedge) {
-        const ledge = new THREE.BoxGeometry(w + 0.7, 0.45, d + 0.7);
-        ledge.translate(0, yCenter + h / 2 + 0.2, 0);
-        trimParts.push(nonIndexed(ledge));
-      }
-    };
-
-    if (style === 0) {
-      // Archetype 0: Tall Setback Glass Skyscraper (68m) with illuminated crown & spire
-      addTier(20, 10, 18, 5, true); // street podium
-      addTier(16.5, 38, 15, 29, true); // main curtain-wall shaft
-      addTier(13, 16, 12, 56, true); // upper setback
-      addTier(8.5, 4.5, 8.5, 66.2, false); // mechanical penthouse
-      const spire = new THREE.CylinderGeometry(0.12, 0.35, 11, 8);
-      spire.translate(0, 73.5, 0);
-      trimParts.push(nonIndexed(spire));
-    } else if (style === 1) {
-      // Archetype 1: Wide Corporate Block + Twin Penthouse Towers (52m)
-      addTier(24, 12, 18, 6, true);
-      addTier(21, 30, 16, 27, true);
-      addTier(16, 10, 13, 47, true);
-      // Rooftop HVAC units
-      for (const sx of [-4, 4]) {
-        const hvac = new THREE.BoxGeometry(4.2, 2.6, 5.5);
-        hvac.translate(sx, 53.3, 0);
-        trimParts.push(nonIndexed(hvac));
-      }
-    } else {
-      // Archetype 2: Slender Stepped Supertall Tower (86m)
-      addTier(19, 11, 19, 5.5, true);
-      addTier(15.5, 44, 15.5, 33, true);
-      addTier(12, 22, 12, 66, true);
-      addTier(8, 8, 8, 81, true);
-      const spire = new THREE.CylinderGeometry(0.1, 0.3, 14, 8);
-      spire.translate(0, 92, 0);
-      trimParts.push(nonIndexed(spire));
-    }
-
-    return {
-      facade: mergeGeometries(facadeParts, false) ?? facadeParts[0],
-      trim: mergeGeometries(trimParts, false) ?? trimParts[0],
-    };
-  }
-
-  // ── ribbon builder ────────────────────────────────────────────────────────
-  private ribbon(
-    offsets: [number, number][],
-    yFn: (i: number, k: number) => number,
-    vScale: number,
-    step = 1,
-  ): THREE.BufferGeometry {
-    const n = this.samples;
-    const k = offsets.length;
-    const pos = new Float32Array(n * k * 3);
-    const uv = new Float32Array(n * k * 2);
-    const p = new THREE.Vector3();
-    const right = new THREE.Vector3();
-    for (let i = 0; i < n; i += 1) {
-      const s = i * DS;
-      p.set(this.sx[i], 0, this.sz[i]);
-      this.rightVector(this.sh[i], right);
-      for (let j = 0; j < k; j += 1) {
-        const off = offsets[j][0];
-        const idx = i * k + j;
-        pos[idx * 3] = p.x + right.x * off;
-        pos[idx * 3 + 1] = yFn(i, j);
-        pos[idx * 3 + 2] = p.z + right.z * off;
-        uv[idx * 2] = offsets[j][1];
-        uv[idx * 2 + 1] = s / vScale;
-      }
-    }
-    const indices: number[] = [];
-    for (let i = 0; i < n - step; i += step) {
-      for (let j = 0; j < k - 1; j += 1) {
-        const a = i * k + j;
-        const b = i * k + j + 1;
-        const c = (i + step) * k + j + 1;
-        const d = (i + step) * k + j;
-        indices.push(a, b, c, a, c, d);
-      }
-    }
-    const g = new THREE.BufferGeometry();
-    g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
-    g.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
-    g.setIndex(indices);
-    g.computeVertexNormals();
-    return nonIndexed(g);
-  }
-
-  // ── world ─────────────────────────────────────────────────────────────────
-  private buildWorld(): void {
-    const scene = this.scene;
-
-    const hemi = new THREE.HemisphereLight(0x6e85ee, 0x101424, 0.62);
-    scene.add(hemi);
-
-    const sun = new THREE.DirectionalLight(0xb8ccff, 1.25);
-    sun.position.set(-18, 36, 16);
-    sun.castShadow = true;
-    sun.shadow.mapSize.set(this.lowPower ? 1024 : 2048, this.lowPower ? 1024 : 2048);
-    sun.shadow.camera.near = 1;
-    sun.shadow.camera.far = 95;
-    sun.shadow.camera.left = -20;
-    sun.shadow.camera.right = 20;
-    sun.shadow.camera.top = 20;
-    sun.shadow.camera.bottom = -20;
-    sun.shadow.bias = -0.0012;
-    sun.shadow.normalBias = 0.035;
-    scene.add(sun);
-    scene.add(sun.target);
-    this.sun = sun;
-
-    const chase = new THREE.DirectionalLight(0xd4e2ff, 0.95);
-    chase.position.set(0, 7, 6);
-    scene.add(chase);
-    scene.add(chase.target);
-    this.chaseLight = chase;
-
-    const rim = new THREE.DirectionalLight(0xff4d94, 0.35);
-    rim.position.set(26, 14, -34);
-    scene.add(rim);
-
-    // ── sky + horizon mountains ─────────────────────────────────────────────
-    const skyMat = new THREE.ShaderMaterial({
-      depthWrite: false,
-      depthTest: false,
-      fog: false,
-      side: THREE.BackSide,
-      uniforms: {
-        cTop: { value: new THREE.Color(0x02040a) },
-        cMid: { value: new THREE.Color(0x0b1228) },
-        cLow: { value: new THREE.Color(0x28183e) },
-      },
-      vertexShader: `varying float vH; void main(){ vH = normalize(position).y; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
-      fragmentShader: `uniform vec3 cTop; uniform vec3 cMid; uniform vec3 cLow; varying float vH; void main(){ vec3 c = mix(cLow, cMid, smoothstep(-0.04, 0.18, vH)); c = mix(c, cTop, smoothstep(0.18, 0.85, vH)); gl_FragColor = vec4(c, 1.0); }`,
-    });
-    const dome = new THREE.Mesh(new THREE.SphereGeometry(1200, 32, 20), skyMat);
-    dome.renderOrder = -20;
-    dome.frustumCulled = false;
-    this.skyGroup.add(dome);
-
-    // 360-degree distant mountain range silhouette around the horizon
-    const mSegs = 96;
-    const mRadius = 920;
-    const mPos: number[] = [];
-    const mrnd = mulberry32(6060);
-    const heights: number[] = [];
-    for (let i = 0; i < mSegs; i += 1) {
-      const a = (i / mSegs) * Math.PI * 2;
-      const h =
-        28 +
-        Math.sin(a * 3) * 26 +
-        Math.cos(a * 7 + 1.1) * 18 +
-        Math.sin(a * 13 + 0.4) * 10 +
-        mrnd() * 7;
-      heights.push(Math.max(8, h));
-    }
-    for (let i = 0; i < mSegs; i += 1) {
-      const i2 = (i + 1) % mSegs;
-      const a0 = (i / mSegs) * Math.PI * 2;
-      const a1 = (i2 / mSegs) * Math.PI * 2;
-      const x0 = Math.cos(a0) * mRadius;
-      const z0 = Math.sin(a0) * mRadius;
-      const x1 = Math.cos(a1) * mRadius;
-      const z1 = Math.sin(a1) * mRadius;
-      mPos.push(x0, -12, z0, x1, -12, z1, x1, heights[i2], z1);
-      mPos.push(x0, -12, z0, x1, heights[i2], z1, x0, heights[i], z0);
-    }
-    const mGeo = new THREE.BufferGeometry();
-    mGeo.setAttribute("position", new THREE.Float32BufferAttribute(mPos, 3));
-    const mountains = new THREE.Mesh(
-      mGeo,
-      new THREE.MeshBasicMaterial({ color: 0x050711, side: THREE.DoubleSide, fog: false, depthWrite: false }),
-    );
-    mountains.renderOrder = -18;
-    mountains.frustumCulled = false;
-    this.skyGroup.add(mountains);
-
-    const starCount = this.lowPower ? 200 : 480;
-    const starPos = new Float32Array(starCount * 3);
-    const srnd = mulberry32(777);
-    for (let i = 0; i < starCount; i += 1) {
-      const th = srnd() * Math.PI * 2;
-      const y = 0.14 + srnd() * 0.84;
-      const rxz = Math.sqrt(Math.max(0, 1 - y * y));
-      starPos[i * 3] = Math.cos(th) * rxz * 1000;
-      starPos[i * 3 + 1] = y * 1000;
-      starPos[i * 3 + 2] = Math.sin(th) * rxz * 1000;
-    }
-    const starGeo = new THREE.BufferGeometry();
-    starGeo.setAttribute("position", new THREE.BufferAttribute(starPos, 3));
-    const stars = new THREE.Points(
-      starGeo,
-      new THREE.PointsMaterial({
-        color: 0xd2deff,
-        size: 1.8,
-        sizeAttenuation: false,
-        transparent: true,
-        opacity: 0.65,
-        depthWrite: false,
-        toneMapped: false,
-        fog: false,
+        `,
       }),
     );
-    stars.frustumCulled = false;
-    this.skyGroup.add(stars);
+    this.skyMesh = new THREE.Mesh(skyGeo, skyMat);
+    this.skyMesh.frustumCulled = false;
+    this.scene.add(this.skyMesh);
 
-    const moon = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        map: this.assets.glow,
-        color: 0xdce6ff,
-        transparent: true,
-        opacity: 0.82,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        toneMapped: false,
-        fog: false,
-      }),
-    );
-    moon.position.set(-320, 250, -620);
-    moon.scale.set(200, 200, 1);
-    this.skyGroup.add(moon);
-
-    for (const spec of [
-      { color: 0xff2d7a, x: 70, y: 28, z: -520, w: 780, h: 300, o: 0.26 },
-      { color: 0x22c8ff, x: -140, y: 22, z: -480, w: 660, h: 250, o: 0.22 },
-      { color: 0xff9d3b, x: -20, y: 16, z: -540, w: 540, h: 180, o: 0.16 },
-    ]) {
-      const haze = new THREE.Sprite(
-        new THREE.SpriteMaterial({
-          map: this.assets.glow,
-          color: spec.color,
-          transparent: true,
-          opacity: spec.o,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-          toneMapped: false,
-          fog: false,
-        }),
-      );
-      haze.position.set(spec.x, spec.y, spec.z);
-      haze.scale.set(spec.w, spec.h, 1);
-      this.skyGroup.add(haze);
-    }
-    scene.add(this.skyGroup);
-
-    // ── ground, multi-vertex crowned wet road & sidewalks ───────────────────
-    const normalMap = this.asphaltNormal();
-    const { map: roadMap, roughnessMap: roadRoughness } = this.roadTextures();
-    const ground = new THREE.Mesh(
-      new THREE.PlaneGeometry(4600, 4600),
+    // Wide dark urban ground / coastal bay plane seated below viaduct height
+    const groundGeo = this.trackDisposable(new THREE.PlaneGeometry(7500, 7500));
+    const groundMat = this.trackDisposable(
       new THREE.MeshStandardMaterial({
-        color: 0x05070e,
-        roughness: 0.92,
-        metalness: 0.08,
-        envMapIntensity: 0.2,
-      }),
-    );
-    ground.rotation.x = -Math.PI / 2;
-    ground.position.y = -0.06;
-    ground.receiveShadow = true;
-    scene.add(ground);
-
-    // 7-vertex crowned road ribbon so reflections roll smoothly across the lanes
-    const roadOffsets: [number, number][] = [
-      [-ROAD_HALF, 0.0],
-      [-ROAD_HALF * 0.66, 0.17],
-      [-ROAD_HALF * 0.33, 0.33],
-      [0, 0.5],
-      [ROAD_HALF * 0.33, 0.67],
-      [ROAD_HALF * 0.66, 0.83],
-      [ROAD_HALF, 1.0],
-    ];
-    const crownProfile = [0, 0.025, 0.042, 0.05, 0.042, 0.025, 0];
-    const road = new THREE.Mesh(
-      this.ribbon(roadOffsets, (_i, j) => crownProfile[j] ?? 0, 14),
-      new THREE.MeshStandardMaterial({
-        map: roadMap,
-        roughnessMap: roadRoughness,
-        normalMap,
-        normalScale: new THREE.Vector2(0.38, 0.38),
+        color: 0x0b101b,
         roughness: 0.72,
-        metalness: 0.38,
+        metalness: 0.25,
+        envMapIntensity: 0.7,
+      }),
+    );
+    const ground = new THREE.Mesh(groundGeo, groundMat);
+    ground.rotation.x = -Math.PI / 2;
+    ground.position.set(0, -1.6, -this.raceDist * 0.5);
+    this.scene.add(ground);
+  }
+
+  // ── Calibrated Night Expressway Lighting Rig ──────────────────────────────
+  private buildLighting(): void {
+    // Cool nocturnal sky + dark wet-asphalt ground bounce
+    const hemi = new THREE.HemisphereLight(0x7d9ed4, 0x181f2c, 0.72);
+    this.scene.add(hemi);
+
+    // Moonlight / high-mast directional key casting crisp shadows under cars
+    this.keyLight = new THREE.DirectionalLight(0xc2d8fa, 1.35);
+    this.keyLight.castShadow = !this.isSoftwareGl;
+    this.keyLight.shadow.mapSize.set(2048, 2048);
+    this.keyLight.shadow.camera.near = 2;
+    this.keyLight.shadow.camera.far = 120;
+    const d = 26;
+    this.keyLight.shadow.camera.left = -d;
+    this.keyLight.shadow.camera.right = d;
+    this.keyLight.shadow.camera.top = d;
+    this.keyLight.shadow.camera.bottom = -d;
+    this.keyLight.shadow.bias = -0.0004;
+    this.keyLight.shadow.normalBias = 0.025;
+    this.keyLight.target = this.keyTarget;
+    this.scene.add(this.keyLight, this.keyTarget);
+
+    // Subtle warm metropolitan rim fill
+    const rim = new THREE.DirectionalLight(0xffc999, 0.42);
+    rim.position.set(45, 22, 65);
+    this.scene.add(rim);
+
+    // 2 Real player headlights illuminating the wet road surface & barriers ahead
+    this.headSpotL = new THREE.SpotLight(0xe6f1ff, 44, 62, 0.46, 0.85, 1.65);
+    this.headSpotR = new THREE.SpotLight(0xe6f1ff, 44, 62, 0.46, 0.85, 1.65);
+    this.headSpotL.target = this.headTargetL;
+    this.headSpotR.target = this.headTargetR;
+    this.scene.add(this.headSpotL, this.headSpotR, this.headTargetL, this.headTargetR);
+
+    // 2 Dynamic overhead streetlamp PointLights recycled to the nearest poles above the player
+    // so real warm specular reflections glide continuously over the car's clearcoat & wet asphalt!
+    this.overheadLightA = new THREE.PointLight(0xffd29a, 28, 36, 1.8);
+    this.overheadLightB = new THREE.PointLight(0xffd29a, 28, 36, 1.8);
+    this.scene.add(this.overheadLightA, this.overheadLightB);
+  }
+
+  // ── Ribbon Geometry Helper Following True 3D Spine (x, y, z, bank) ────────
+  private buildProfileRibbon(
+    sStart: number,
+    sEnd: number,
+    step: number,
+    profile: [number, number, number][], // [lateralOffset, heightOffset, uCoord]
+    vPerMeter: number,
+  ): THREE.BufferGeometry {
+    const stations = Math.ceil((sEnd - sStart) / step) + 1;
+    const cols = profile.length;
+    const positions = new Float32Array(stations * cols * 3);
+    const uvs = new Float32Array(stations * cols * 2);
+    const indices: number[] = [];
+
+    const samp: TrackSample = { ...this.scratchSample };
+    for (let i = 0; i < stations; i += 1) {
+      const s = Math.min(sEnd, sStart + i * step);
+      sampleTrackInto(this.table, s, samp);
+      const upX = -samp.ry * Math.cos(samp.heading);
+      const upY = Math.cos(samp.bank);
+      const upZ = -samp.ry * Math.sin(samp.heading);
+
+      for (let j = 0; j < cols; j += 1) {
+        const [lat, h, u] = profile[j];
+        const idx = (i * cols + j) * 3;
+        positions[idx] = samp.x + samp.rx * lat + upX * h;
+        positions[idx + 1] = samp.y + samp.ry * lat + upY * h;
+        positions[idx + 2] = samp.z + samp.rz * lat + upZ * h;
+
+        const uvIdx = (i * cols + j) * 2;
+        uvs[uvIdx] = u;
+        uvs[uvIdx + 1] = (s - sStart) * vPerMeter;
+      }
+
+      if (i < stations - 1) {
+        for (let j = 0; j < cols - 1; j += 1) {
+          const a = i * cols + j;
+          const b = i * cols + j + 1;
+          const c = (i + 1) * cols + j + 1;
+          const d = (i + 1) * cols + j;
+          indices.push(a, b, c, a, c, d);
+        }
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    return this.trackDisposable(geo);
+  }
+
+  // ── Expressway Road Deck, Curbs, Sculpted Jersey Barriers & Cat's-Eyes ────
+  private buildExpressway(sStart: number, sEnd: number, maxAniso: number): void {
+    const asphaltPbr = buildAsphaltPbr(maxAniso);
+    this.trackDisposable(asphaltPbr.map);
+    this.trackDisposable(asphaltPbr.roughnessMap);
+    this.trackDisposable(asphaltPbr.normalMap);
+
+    // Wet PBR Asphalt Road Deck (subtle 3cm drainage crown across lanes)
+    const roadProfile: [number, number, number][] = [
+      [-ROAD_HALF, -0.02, 0.0],
+      [-ROAD_HALF * 0.5, 0.015, 0.25],
+      [0, 0.025, 0.5],
+      [ROAD_HALF * 0.5, 0.015, 0.75],
+      [ROAD_HALF, -0.02, 1.0],
+    ];
+    const roadGeo = this.buildProfileRibbon(sStart, sEnd, SEGMENT_LEN, roadProfile, 1 / 16);
+    const roadMat = this.trackDisposable(
+      new THREE.MeshStandardMaterial({
+        map: asphaltPbr.map,
+        roughnessMap: asphaltPbr.roughnessMap,
+        normalMap: asphaltPbr.normalMap,
+        normalScale: new THREE.Vector2(0.85, 0.85),
+        roughness: 1.0,
+        metalness: 0.14,
+        envMapIntensity: 1.75,
+      }),
+    );
+    const roadMesh = new THREE.Mesh(roadGeo, roadMat);
+    roadMesh.receiveShadow = true;
+    this.scene.add(roadMesh);
+
+    // Concrete textures for sculpted Jersey barriers, curbs, and deck fascia
+    const concretePbr = buildConcreteTexture(maxAniso);
+    this.trackDisposable(concretePbr.map);
+    this.trackDisposable(concretePbr.roughnessMap);
+    const concreteMat = this.trackDisposable(
+      new THREE.MeshStandardMaterial({
+        map: concretePbr.map,
+        roughnessMap: concretePbr.roughnessMap,
+        roughness: 0.92,
+        metalness: 0.06,
+        envMapIntensity: 0.75,
+      }),
+    );
+
+    const railMetalMat = this.trackDisposable(
+      new THREE.MeshStandardMaterial({
+        color: 0x8f9aa8,
+        metalness: 0.86,
+        roughness: 0.28,
+        envMapIntensity: 1.4,
+      }),
+    );
+
+    // Sculpted New-Jersey Profile Concrete Barriers + Galvanized Steel Crash Rails
+    for (const side of [-1, 1] as const) {
+      const inner = side * ROAD_HALF;
+      const sgn = side;
+      // Authentic sloped Jersey concrete profile + viaduct side skirt
+      const jerseyProfile: [number, number, number][] =
+        side === 1
+          ? [
+              [inner, -0.04, 0.0],
+              [inner + sgn * 0.08, 0.14, 0.12],
+              [inner + sgn * 0.26, 0.34, 0.28],
+              [inner + sgn * 0.34, 0.92, 0.62],
+              [inner + sgn * 0.62, 0.92, 0.78],
+              [inner + sgn * 0.72, 0.18, 0.94],
+              [inner + sgn * 0.72, -1.7, 1.0],
+            ]
+          : [
+              [inner + sgn * 0.72, -1.7, 1.0],
+              [inner + sgn * 0.72, 0.18, 0.94],
+              [inner + sgn * 0.62, 0.92, 0.78],
+              [inner + sgn * 0.34, 0.92, 0.62],
+              [inner + sgn * 0.26, 0.34, 0.28],
+              [inner + sgn * 0.08, 0.14, 0.12],
+              [inner, -0.04, 0.0],
+            ];
+      const barrierGeo = this.buildProfileRibbon(sStart, sEnd, SEGMENT_LEN, jerseyProfile, 1 / 8);
+      const barrierMesh = new THREE.Mesh(barrierGeo, concreteMat);
+      barrierMesh.receiveShadow = true;
+      barrierMesh.castShadow = !this.isSoftwareGl;
+      this.scene.add(barrierMesh);
+
+      // Galvanized steel upper safety rail along barrier top
+      const railLat = side * (ROAD_HALF + 0.48);
+      const railProfile: [number, number, number][] =
+        side === 1
+          ? [
+              [railLat - 0.05, 1.15, 0],
+              [railLat - 0.05, 1.24, 0.35],
+              [railLat + 0.05, 1.24, 0.65],
+              [railLat + 0.05, 1.15, 1],
+            ]
+          : [
+              [railLat + 0.05, 1.15, 1],
+              [railLat + 0.05, 1.24, 0.65],
+              [railLat - 0.05, 1.24, 0.35],
+              [railLat - 0.05, 1.15, 0],
+            ];
+      const railGeo = this.buildProfileRibbon(sStart, sEnd, SEGMENT_LEN * 2, railProfile, 1 / 6);
+      this.scene.add(new THREE.Mesh(railGeo, railMetalMat));
+    }
+
+    // Wet Paved Sidewalks outside the barriers
+    const sidewalkPbr = buildSidewalkTexture(maxAniso);
+    this.trackDisposable(sidewalkPbr.map);
+    this.trackDisposable(sidewalkPbr.roughnessMap);
+    const sidewalkMat = this.trackDisposable(
+      new THREE.MeshStandardMaterial({
+        map: sidewalkPbr.map,
+        roughnessMap: sidewalkPbr.roughnessMap,
+        roughness: 0.85,
+        metalness: 0.1,
+        envMapIntensity: 1.1,
+      }),
+    );
+
+    for (const side of [-1, 1] as const) {
+      const swIn = side * (ROAD_HALF + 0.72);
+      const swOut = side * (ROAD_HALF + 0.72 + SIDEWALK_WIDTH);
+      const swProfile: [number, number, number][] =
+        side === 1
+          ? [
+              [swIn, 0.18, 0],
+              [swOut, 0.18, 1],
+              [swOut, -1.7, 1.3],
+            ]
+          : [
+              [swOut, -1.7, 1.3],
+              [swOut, 0.18, 1],
+              [swIn, 0.18, 0],
+            ];
+      const swGeo = this.buildProfileRibbon(sStart, sEnd, SEGMENT_LEN * 2, swProfile, 1 / 6);
+      const swMesh = new THREE.Mesh(swGeo, sidewalkMat);
+      swMesh.receiveShadow = true;
+      this.scene.add(swMesh);
+    }
+
+    // Start & Finish Checkered Asphalt Strips
+    const checkTex = this.trackDisposable(buildCheckeredTexture(16, 4));
+    const checkMat = this.trackDisposable(
+      new THREE.MeshStandardMaterial({
+        map: checkTex,
+        roughness: 0.42,
+        metalness: 0.08,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      }),
+    );
+    const stripGeo = this.trackDisposable(new THREE.PlaneGeometry(ROAD_WIDTH - 1.6, 3.2));
+    stripGeo.rotateX(-Math.PI / 2);
+    const samp: TrackSample = { ...this.scratchSample };
+    for (const lineS of [START_OFFSET, START_OFFSET + this.raceDist]) {
+      sampleTrackInto(this.table, lineS, samp);
+      const strip = new THREE.Mesh(stripGeo, checkMat);
+      strip.position.set(samp.x, samp.y + 0.04, samp.z);
+      strip.rotation.order = "YXZ";
+      strip.rotation.set(samp.pitch, -samp.heading, samp.bank);
+      this.scene.add(strip);
+    }
+
+    // Raised Reflective Cat's-Eye Road Studs + Barrier Retro-Reflectors (InstancedMesh)
+    this.buildRoadStudsAndPosts(sStart, sEnd, railMetalMat);
+  }
+
+  private buildRoadStudsAndPosts(sStart: number, sEnd: number, metalMat: THREE.Material): void {
+    const studStep = 14;
+    const countPerLine = Math.floor((sEnd - sStart) / studStep);
+    const whiteStudGeo = this.trackDisposable(new THREE.BoxGeometry(0.14, 0.032, 0.22));
+    const whiteStudMat = this.trackDisposable(
+      new THREE.MeshStandardMaterial({
+        color: 0xdbe6f6,
+        emissive: new THREE.Color(0xc2dcff),
+        emissiveIntensity: 1.55,
+        roughness: 0.2,
+      }),
+    );
+    const amberStudMat = this.trackDisposable(
+      new THREE.MeshStandardMaterial({
+        color: 0xffc864,
+        emissive: new THREE.Color(0xff9f2e),
+        emissiveIntensity: 1.8,
+        roughness: 0.2,
+      }),
+    );
+
+    const whiteStuds = new THREE.InstancedMesh(whiteStudGeo, whiteStudMat, countPerLine * 2);
+    const amberStuds = new THREE.InstancedMesh(whiteStudGeo, amberStudMat, countPerLine * 3);
+
+    // Barrier top-rail stanchion posts
+    const postStep = 10;
+    const postRows = Math.floor((sEnd - sStart) / postStep);
+    const postGeo = this.trackDisposable(new THREE.BoxGeometry(0.075, 0.34, 0.075));
+    const posts = new THREE.InstancedMesh(postGeo, metalMat, postRows * 2);
+
+    const dummy = new THREE.Object3D();
+    dummy.rotation.order = "YXZ";
+    const samp: TrackSample = { ...this.scratchSample };
+
+    let wi = 0;
+    let ai = 0;
+    for (let i = 0; i < countPerLine; i += 1) {
+      const s = sStart + i * studStep;
+      sampleTrackInto(this.table, s, samp);
+      dummy.rotation.set(samp.pitch, -samp.heading, samp.bank);
+
+      // White lane-divider studs
+      for (const lat of [-ROAD_WIDTH * 0.225, ROAD_WIDTH * 0.225]) {
+        dummy.position.set(samp.x + samp.rx * lat, samp.y + samp.ry * lat + 0.025, samp.z + samp.rz * lat);
+        dummy.updateMatrix();
+        whiteStuds.setMatrixAt(wi++, dummy.matrix);
+      }
+
+      // Center amber cat's-eyes + side barrier safety reflectors
+      dummy.position.set(samp.x, samp.y + 0.035, samp.z);
+      dummy.updateMatrix();
+      amberStuds.setMatrixAt(ai++, dummy.matrix);
+
+      for (const side of [-1, 1]) {
+        const bLat = side * (ROAD_HALF + 0.31);
+        dummy.position.set(samp.x + samp.rx * bLat, samp.y + samp.ry * bLat + 0.72, samp.z + samp.rz * bLat);
+        dummy.updateMatrix();
+        amberStuds.setMatrixAt(ai++, dummy.matrix);
+      }
+    }
+    whiteStuds.count = wi;
+    amberStuds.count = ai;
+    whiteStuds.instanceMatrix.needsUpdate = true;
+    amberStuds.instanceMatrix.needsUpdate = true;
+    this.scene.add(whiteStuds, amberStuds);
+
+    let pi = 0;
+    for (let i = 0; i < postRows; i += 1) {
+      const s = sStart + i * postStep;
+      sampleTrackInto(this.table, s, samp);
+      dummy.rotation.set(samp.pitch, -samp.heading, samp.bank);
+      for (const side of [-1, 1]) {
+        const lat = side * (ROAD_HALF + 0.48);
+        dummy.position.set(samp.x + samp.rx * lat, samp.y + samp.ry * lat + 1.04, samp.z + samp.rz * lat);
+        dummy.updateMatrix();
+        posts.setMatrixAt(pi++, dummy.matrix);
+      }
+    }
+    posts.count = pi;
+    posts.instanceMatrix.needsUpdate = true;
+    this.scene.add(posts);
+  }
+
+  // ── Arched Cobra-Head Expressway Streetlights + Subtle Wet Road Reflections ─
+  private buildStreetlights(sStart: number, sEnd: number): void {
+    const spacing = 36;
+    const count = Math.floor((sEnd - sStart) / spacing);
+
+    // Composite tapered pole + swept davit arm + cobra luminaire housing
+    const poleParts: THREE.BufferGeometry[] = [];
+    const mast = new THREE.CylinderGeometry(0.09, 0.16, 10.6, 10);
+    mast.translate(0, 5.3, 0);
+    poleParts.push(mast);
+    // Base flange plate
+    poleParts.push(boxGeo(0.46, 0.22, 0.46, 0, 0.11, 0));
+    // Swept cantilevered davit arm extending inward (-X in local coords)
+    const arm1 = boxGeo(1.75, 0.13, 0.14, -0.78, 10.75, 0, 0, 0, -0.18);
+    const arm2 = boxGeo(2.05, 0.12, 0.14, -2.55, 11.05, 0, 0, 0, -0.04);
+    const head = boxGeo(1.15, 0.18, 0.42, -3.55, 11.08, 0);
+    poleParts.push(arm1, arm2, head);
+    const poleGeo = this.trackDisposable(mergeAll(poleParts));
+
+    const poleMat = this.trackDisposable(
+      new THREE.MeshStandardMaterial({
+        color: 0x5c6675,
+        metalness: 0.82,
+        roughness: 0.34,
         envMapIntensity: 1.25,
       }),
     );
-    road.receiveShadow = true;
-    scene.add(road);
 
-    // Continuous raised urban sidewalks on both sides of the circuit
-    const sidewalkTex = this.sidewalkTexture();
-    const sidewalkMat = new THREE.MeshStandardMaterial({
-      map: sidewalkTex,
-      normalMap,
-      normalScale: new THREE.Vector2(0.2, 0.2),
-      roughness: 0.62,
-      metalness: 0.18,
-      envMapIntensity: 0.45,
-    });
-    for (const side of [-1, 1]) {
-      const sw = new THREE.Mesh(
-        this.ribbon(
-          [
-            [side * (ROAD_HALF + 0.45), 0],
-            [side * (ROAD_HALF + 10.5), 1],
-          ],
-          () => 0.14,
-          10,
-          2,
-        ),
-        sidewalkMat,
-      );
-      sw.receiveShadow = true;
-      scene.add(sw);
-    }
-
-    // Raised red/white racing kerbs along the road shoulders
-    const kerbMat = new THREE.MeshStandardMaterial({
-      map: this.kerbTexture(),
-      roughness: 0.48,
-      metalness: 0.12,
-      emissive: 0x1a0408,
-      emissiveIntensity: 0.28,
-    });
-    for (const side of [-1, 1]) {
-      const kerb = new THREE.Mesh(
-        this.ribbon(
-          [
-            [side * (ROAD_HALF - 0.8), 0],
-            [side * ROAD_HALF, 1],
-          ],
-          (_i, j) => (j === 0 ? 0.015 : 0.07),
-          4,
-        ),
-        kerbMat,
-      );
-      kerb.receiveShadow = true;
-      scene.add(kerb);
-    }
-
-    // ── sculpted concrete Jersey barriers + neon light tubes ────────────────
-    const barrierMat = new THREE.MeshStandardMaterial({
-      color: 0x121622,
-      roughness: 0.48,
-      metalness: 0.42,
-      envMapIntensity: 0.7,
-    });
-    const railColors = [0x35e7ff, 0xff2d7a];
-    for (let si = 0; si < 2; si += 1) {
-      const side = si === 0 ? -1 : 1;
-      const x = side * (ROAD_HALF + 0.42);
-      const barrier = new THREE.Mesh(
-        this.ribbon(
-          [
-            [x, 0],
-            [x + side * 0.48, 1],
-          ],
-          (_i, j) => (j === 0 ? 0.08 : 0.98),
-          999,
-          2,
-        ),
-        barrierMat,
-      );
-      scene.add(barrier);
-
-      const rail = new THREE.Mesh(
-        this.ribbon(
-          [
-            [x - side * 0.02, 0],
-            [x - side * 0.02, 1],
-          ],
-          (_i, j) => (j === 0 ? 0.98 : 1.06),
-          999,
-          2,
-        ),
-        new THREE.MeshBasicMaterial({ color: railColors[si], toneMapped: false }),
-      );
-      scene.add(rail);
-
-      const low = new THREE.Mesh(
-        this.ribbon(
-          [
-            [side * (ROAD_HALF + 0.05), 0],
-            [side * (ROAD_HALF + 0.05), 1],
-          ],
-          (_i, j) => (j === 0 ? 0.24 : 0.31),
-          999,
-          2,
-        ),
-        new THREE.MeshBasicMaterial({ color: railColors[si], transparent: true, opacity: 0.6, toneMapped: false }),
-      );
-      scene.add(low);
-    }
-
-    // ── street furniture, corner chevrons, overpasses & city ────────────────
-    this.buildFurniture(scene);
-    this.buildCity(scene);
-
-    // ── start/finish lines and highway gantries ─────────────────────────────
-    const checker = this.checkerTexture();
-    const lineMat = new THREE.MeshBasicMaterial({ map: checker, toneMapped: false });
-    this.addLine(scene, 2, lineMat);
-    this.addLine(scene, this.raceDist, lineMat);
-    this.addGantry(scene, 3.5, null, 0x35e7ff);
-    this.addGantry(
-      scene,
-      this.raceDist,
-      this.signMaterial("FINISH LINE", "#ff2d7a", "#ffffff", "OFFICIAL TIMING GATE // WPM VERIFIED"),
-      0xff2d7a,
+    const bulbGeo = this.trackDisposable(new THREE.BoxGeometry(0.88, 0.06, 0.3));
+    const bulbMat = this.trackDisposable(
+      new THREE.MeshStandardMaterial({
+        color: 0xfff0d6,
+        emissive: new THREE.Color(0xffd59c),
+        emissiveIntensity: 3.4,
+        roughness: 0.1,
+      }),
     );
-    this.addGantry(
-      scene,
-      this.raceDist * 0.32,
-      this.signMaterial("BAYSHORE EXPWY", "#1ed690", "#e9fff6", "DOWNTOWN // HARBOR TUNNEL"),
-      0x25e6ff,
+
+    // Subtle elongated wet reflection streak aligned with the road under each lamp
+    const reflTex = this.trackDisposable(buildWetReflectionStreakTexture());
+    const reflGeo = this.trackDisposable(new THREE.PlaneGeometry(3.4, 18));
+    reflGeo.rotateX(-Math.PI / 2);
+    const reflMat = this.trackDisposable(
+      new THREE.MeshBasicMaterial({
+        map: reflTex,
+        color: 0xffd5a2,
+        transparent: true,
+        opacity: 0.11,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+      }),
     );
-    this.addGantry(
-      scene,
-      this.raceDist * 0.66,
-      this.signMaterial("SPEEDRACER", "#25e6ff", "#e9fcff", "SECTOR 2 // HIGH SPEED ZONE"),
-      0xff2d7a,
-    );
-  }
 
-  private addLine(scene: THREE.Scene, s: number, mat: THREE.Material): void {
-    const p = new THREE.Vector3();
-    const { heading } = this.sampleAt(s, p);
-    const geo = new THREE.PlaneGeometry(ROAD_WIDTH - 1.6, 2.4);
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.rotation.x = -Math.PI / 2;
-    mesh.position.set(p.x, 0.06, p.z);
-    mesh.rotateOnWorldAxis(new THREE.Vector3(0, 1, 0), -heading);
-    scene.add(mesh);
-  }
+    const poleInst = new THREE.InstancedMesh(poleGeo, poleMat, count * 2);
+    const bulbInst = new THREE.InstancedMesh(bulbGeo, bulbMat, count * 2);
+    const reflInst = new THREE.InstancedMesh(reflGeo, reflMat, count * 2);
 
-  private addGantry(scene: THREE.Scene, s: number, banner: THREE.MeshBasicMaterial | null, neon: number): void {
-    const p = new THREE.Vector3();
-    const { heading } = this.sampleAt(s, p);
-    const g = new THREE.Group();
-    const metal = new THREE.MeshStandardMaterial({ color: 0x121621, roughness: 0.38, metalness: 0.82, envMapIntensity: 0.9 });
-    const span = ROAD_HALF + 1.4;
-    for (const side of [-1, 1]) {
-      const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.65, 10.2, 0.7), metal);
-      pillar.position.set(side * span, 5.1, 0);
-      g.add(pillar);
-    }
-    const beam = new THREE.Mesh(new THREE.BoxGeometry(span * 2 + 0.8, 0.72, 0.72), metal);
-    beam.position.y = 9.9;
-    g.add(beam);
-    const rail = new THREE.Mesh(
-      new THREE.BoxGeometry(span * 2 - 0.6, 0.085, 0.14),
-      new THREE.MeshBasicMaterial({ color: neon, toneMapped: false }),
-    );
-    rail.position.set(0, 9.5, 0.36);
-    g.add(rail);
-    if (banner) {
-      const b = new THREE.Mesh(new THREE.PlaneGeometry(12.6, 3.2), banner);
-      b.position.set(0, 7.75, 0.4);
-      b.renderOrder = 2;
-      g.add(b);
-    }
-    g.position.set(p.x, 0, p.z);
-    g.rotation.y = -heading;
-    scene.add(g);
-  }
+    const dummy = new THREE.Object3D();
+    dummy.rotation.order = "YXZ";
+    const samp: TrackSample = { ...this.scratchSample };
 
-  private buildFurniture(scene: THREE.Scene): void {
-    const postGeo = new THREE.CylinderGeometry(0.13, 0.2, 8.6, 8);
-    const armGeo = new THREE.BoxGeometry(3.2, 0.14, 0.18);
-    const headGeo = new THREE.BoxGeometry(0.95, 0.14, 0.4);
-    const guardGeo = new THREE.BoxGeometry(0.18, 0.92, 0.18);
-    const poolGeo = new THREE.PlaneGeometry(8.5, 19);
+    let idx = 0;
+    for (let i = 0; i < count; i += 1) {
+      const s = sStart + i * spacing;
+      sampleTrackInto(this.table, s, samp);
+      for (const side of [-1, 1] as const) {
+        const baseLat = side * (ROAD_HALF + 0.95);
+        const bx = samp.x + samp.rx * baseLat;
+        const by = samp.y + samp.ry * baseLat;
+        const bz = samp.z + samp.rz * baseLat;
 
-    const postMat = new THREE.MeshStandardMaterial({ color: 0x1a2030, roughness: 0.38, metalness: 0.78, envMapIntensity: 0.95 });
-    const headMat = new THREE.MeshBasicMaterial({ color: 0xffebd2, toneMapped: false });
-    const poolMat = new THREE.MeshBasicMaterial({
-      map: this.assets.glow,
-      color: 0xffd8a8,
-      transparent: true,
-      opacity: 0.28,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      toneMapped: false,
-    });
+        // Pole faces inward toward road center
+        dummy.position.set(bx, by, bz);
+        dummy.rotation.set(0, -samp.heading + (side === 1 ? 0 : Math.PI), 0);
+        dummy.updateMatrix();
+        poleInst.setMatrixAt(idx, dummy.matrix);
 
-    // Place dual-sided streetlamps every 36m on BOTH sides of the boulevard
-    const lampEvery = 36;
-    const guardEvery = 10;
-    const lampRows = Math.ceil(this.trackLength / lampEvery) + 2;
-    const maxLamps = lampRows * 2;
-    const guardCount = Math.ceil(this.trackLength / guardEvery) * 2 + 4;
+        // Luminaire bulb offset inward by 3.55m
+        const lampLat = baseLat - side * 3.55;
+        const lx = samp.x + samp.rx * lampLat;
+        const ly = samp.y + samp.ry * lampLat + 10.98;
+        const lz = samp.z + samp.rz * lampLat;
+        dummy.position.set(lx, ly, lz);
+        dummy.rotation.set(0, -samp.heading, 0);
+        dummy.updateMatrix();
+        bulbInst.setMatrixAt(idx, dummy.matrix);
 
-    const posts = new THREE.InstancedMesh(postGeo, postMat, maxLamps);
-    const arms = new THREE.InstancedMesh(armGeo, postMat, maxLamps);
-    const heads = new THREE.InstancedMesh(headGeo, headMat, maxLamps);
-    const pools = new THREE.InstancedMesh(poolGeo, poolMat, maxLamps);
-    const guards = new THREE.InstancedMesh(guardGeo, postMat, guardCount);
-    posts.frustumCulled = false;
-    arms.frustumCulled = false;
-    heads.frustumCulled = false;
-    pools.frustumCulled = false;
-    guards.frustumCulled = false;
+        // Record luminaire world coords for dynamic overhead PointLight recycling
+        if (side === 1 || i % 2 === 1) {
+          this.lamps.push({ s, x: lx, y: ly - 0.6, z: lz });
+        }
 
-    const m = new THREE.Matrix4();
-    const q = new THREE.Quaternion();
-    const pos = new THREE.Vector3();
-    const scale = new THREE.Vector3(1, 1, 1);
-    const p = new THREE.Vector3();
-    const right = new THREE.Vector3();
-    const yAxis = new THREE.Vector3(0, 1, 0);
+        // Subtle wet specular reflection on asphalt below lamp
+        const rLat = side * (ROAD_HALF - 2.6);
+        dummy.position.set(samp.x + samp.rx * rLat, samp.y + samp.ry * rLat + 0.035, samp.z + samp.rz * rLat);
+        dummy.rotation.set(samp.pitch, -samp.heading, samp.bank);
+        dummy.updateMatrix();
+        reflInst.setMatrixAt(idx, dummy.matrix);
 
-    let lampIdx = 0;
-    for (let i = 0; i < lampRows; i += 1) {
-      const s = 14 + i * lampEvery;
-      if (s > this.trackLength) break;
-      const { heading } = this.sampleAt(s, p);
-      this.rightVector(heading, right);
-      q.setFromAxisAngle(yAxis, -heading);
-      const qFlat = new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, 0, -heading));
-
-      for (const side of [-1, 1]) {
-        if (lampIdx >= maxLamps) break;
-        const bx = p.x + right.x * side * (ROAD_HALF + 2.2);
-        const bz = p.z + right.z * side * (ROAD_HALF + 2.2);
-        pos.set(bx, 4.3, bz);
-        m.compose(pos, q, scale);
-        posts.setMatrixAt(lampIdx, m);
-
-        pos.set(bx - right.x * side * 1.45, 8.45, bz - right.z * side * 1.45);
-        m.compose(pos, q, scale);
-        arms.setMatrixAt(lampIdx, m);
-
-        pos.set(bx - right.x * side * 2.8, 8.3, bz - right.z * side * 2.8);
-        m.compose(pos, q, scale);
-        heads.setMatrixAt(lampIdx, m);
-
-        pos.set(bx - right.x * side * 3.1, 0.065, bz - right.z * side * 3.1);
-        m.compose(pos, qFlat, scale);
-        pools.setMatrixAt(lampIdx, m);
-        lampIdx += 1;
+        idx += 1;
       }
     }
-    posts.count = lampIdx;
-    arms.count = lampIdx;
-    heads.count = lampIdx;
-    pools.count = lampIdx;
-    posts.instanceMatrix.needsUpdate = true;
-    arms.instanceMatrix.needsUpdate = true;
-    heads.instanceMatrix.needsUpdate = true;
-    pools.instanceMatrix.needsUpdate = true;
-
-    let gIdx = 0;
-    for (let s = 0; s < this.trackLength && gIdx < guardCount; s += guardEvery) {
-      const { heading } = this.sampleAt(s, p);
-      this.rightVector(heading, right);
-      q.setFromAxisAngle(yAxis, -heading);
-      for (const side of [-1, 1]) {
-        if (gIdx >= guardCount) break;
-        pos.set(p.x + right.x * side * (ROAD_HALF + 0.72), 0.5, p.z + right.z * side * (ROAD_HALF + 0.72));
-        m.compose(pos, q, scale);
-        guards.setMatrixAt(gIdx, m);
-        gIdx += 1;
-      }
-    }
-    guards.count = gIdx;
-    guards.instanceMatrix.needsUpdate = true;
-    scene.add(posts, arms, heads, pools, guards);
-
-    // ── Corner Chevron Warning Signs on the outside of sharp turns ──────────
-    const chevPositions: { x: number; z: number; rotY: number }[] = [];
-    for (let s = 30; s < this.trackLength - 30; s += 16) {
-      const { heading, curvature } = this.sampleAt(s, p);
-      if (Math.abs(curvature) < 0.014) continue;
-      this.rightVector(heading, right);
-      // Outside of the corner: if turning right (curvature > 0), outside is left (-1)
-      const outside = curvature > 0 ? -1 : 1;
-      chevPositions.push({
-        x: p.x + right.x * outside * (ROAD_HALF + 1.15),
-        z: p.z + right.z * outside * (ROAD_HALF + 1.15),
-        rotY: -heading + (outside < 0 ? 0.35 : -0.35),
-      });
-    }
-    if (chevPositions.length > 0) {
-      const chevGeo = new THREE.BoxGeometry(2.4, 1.15, 0.14);
-      const chevMat = new THREE.MeshBasicMaterial({ map: this.chevronTexture(), toneMapped: false });
-      const chevInst = new THREE.InstancedMesh(chevGeo, chevMat, chevPositions.length);
-      chevInst.frustumCulled = false;
-      chevPositions.forEach((c, idx) => {
-        q.setFromAxisAngle(yAxis, c.rotY);
-        pos.set(c.x, 1.55, c.z);
-        m.compose(pos, q, scale);
-        chevInst.setMatrixAt(idx, m);
-      });
-      chevInst.instanceMatrix.needsUpdate = true;
-      scene.add(chevInst);
-    }
-
-    // ── Roadside Billboards & Elevated Highway Overpasses ───────────────────
-    const signGeo = new THREE.PlaneGeometry(14, 4.0);
-    for (let i = 0; i < 10; i += 1) {
-      const s = 75 + i * (this.trackLength / 11);
-      if (s > this.trackLength - 40) break;
-      const { heading } = this.sampleAt(s, p);
-      this.rightVector(heading, right);
-      const side = i % 2 === 0 ? -1 : 1;
-      const def = SIGN_DEFS[i % SIGN_DEFS.length];
-      const mesh = new THREE.Mesh(signGeo, this.signMaterial(def.text, def.color, def.accent, def.sub));
-      mesh.position.set(
-        p.x + right.x * side * (ROAD_HALF + 5.8),
-        10.2 + (i % 3) * 2.2,
-        p.z + right.z * side * (ROAD_HALF + 5.8),
-      );
-      mesh.rotation.y = -heading + (side < 0 ? Math.PI / 2.2 : -Math.PI / 2.2);
-      mesh.renderOrder = 2;
-      scene.add(mesh);
-    }
-
-    // Elevated concrete/steel viaduct overpasses crossing the circuit
-    const concreteMat = new THREE.MeshStandardMaterial({
-      color: 0x151926,
-      roughness: 0.65,
-      metalness: 0.3,
-      envMapIntensity: 0.5,
-    });
-    for (const frac of [0.22, 0.54, 0.84]) {
-      const s = this.raceDist * frac;
-      const { heading } = this.sampleAt(s, p);
-      const overpass = new THREE.Group();
-      const spanW = (ROAD_HALF + 9) * 2;
-      const deck = new THREE.Mesh(new THREE.BoxGeometry(spanW, 1.8, 9.5), concreteMat);
-      deck.position.y = 12.2;
-      overpass.add(deck);
-
-      for (const side of [-1, 1]) {
-        const pier = new THREE.Mesh(new THREE.BoxGeometry(2.2, 12.2, 6.5), concreteMat);
-        pier.position.set(side * (ROAD_HALF + 6.2), 6.1, 0);
-        overpass.add(pier);
-      }
-      const strip = new THREE.Mesh(
-        new THREE.BoxGeometry(spanW - 2, 0.14, 0.2),
-        new THREE.MeshBasicMaterial({ color: 0x25e6ff, toneMapped: false }),
-      );
-      strip.position.set(0, 11.25, 4.8);
-      overpass.add(strip);
-
-      overpass.position.set(p.x, 0, p.z);
-      overpass.rotation.y = -heading + 0.18;
-      scene.add(overpass);
-    }
+    poleInst.count = idx;
+    bulbInst.count = idx;
+    reflInst.count = idx;
+    poleInst.instanceMatrix.needsUpdate = true;
+    bulbInst.instanceMatrix.needsUpdate = true;
+    reflInst.instanceMatrix.needsUpdate = true;
+    this.scene.add(poleInst, bulbInst, reflInst);
   }
 
-  private buildCity(scene: THREE.Scene): void {
-    const facadeMats = this.buildingMaterials();
-    const trimMat = new THREE.MeshStandardMaterial({
-      color: 0x121724,
-      roughness: 0.45,
-      metalness: 0.65,
-      emissive: 0x162238,
-      emissiveIntensity: 0.35,
-      envMapIntensity: 0.85,
-    });
-    const beaconMat = new THREE.MeshBasicMaterial({ color: 0xff2a4b, toneMapped: false });
+  // ── Authentic Steel-Truss Highway Gantries & Architectural Overpasses ─────
+  private buildGantriesAndOverpasses(sStart: number, sEnd: number): void {
+    const steelMat = this.trackDisposable(
+      new THREE.MeshStandardMaterial({
+        color: 0x3b4452,
+        metalness: 0.78,
+        roughness: 0.38,
+        envMapIntensity: 1.2,
+      }),
+    );
+    const concreteMat = this.trackDisposable(
+      new THREE.MeshStandardMaterial({
+        color: 0x3c424d,
+        roughness: 0.9,
+        metalness: 0.06,
+      }),
+    );
 
-    const archetypes = [
-      this.createSkyscraperArchetype(0),
-      this.createSkyscraperArchetype(1),
-      this.createSkyscraperArchetype(2),
+    const signSpecs: { route: string; title: string; sub: string; theme: "green" | "blue" }[] = [
+      { route: "C1", title: "BAYSHORE EXPWY", sub: "WESTBOUND  ·  INNER LOOP", theme: "green" },
+      { route: "W4", title: "HARBOR TUNNEL", sub: "AIRPORT  ·  1.2 KM AHEAD", theme: "blue" },
+      { route: "E2", title: "MIDTOWN VIADUCT", sub: "FINANCIAL DIST  ·  EXIT 14", theme: "green" },
+      { route: "C2", title: "WATERFRONT LOOP", sub: "PORT BRIDGE  ·  KEEP CENTER", theme: "blue" },
     ];
 
+    const samp: TrackSample = { ...this.scratchSample };
+
+    // Build start & finish architectural overhead gantries + authentic highway gantries
+    const gantryPositions: { s: number; kind: "start" | "finish" | "sign"; signIdx: number }[] = [
+      { s: START_OFFSET, kind: "start", signIdx: 0 },
+      { s: START_OFFSET + this.raceDist, kind: "finish", signIdx: 0 },
+    ];
+    let signCounter = 0;
+    for (let s = START_OFFSET + 230; s < START_OFFSET + this.raceDist - 180; s += 280) {
+      gantryPositions.push({ s, kind: "sign", signIdx: signCounter % signSpecs.length });
+      signCounter += 1;
+    }
+
+    const span = ROAD_WIDTH + 3.2;
+    const h = 8.8;
+    const trussParts: THREE.BufferGeometry[] = [
+      boxGeo(0.55, h, 0.55, -span / 2, h / 2, 0),
+      boxGeo(0.55, h, 0.55, span / 2, h / 2, 0),
+      boxGeo(span + 0.6, 0.24, 0.24, 0, h - 0.1, -0.35),
+      boxGeo(span + 0.6, 0.24, 0.24, 0, h - 0.1, 0.35),
+      boxGeo(span + 0.6, 0.24, 0.24, 0, h - 1.35, -0.35),
+      boxGeo(span + 0.6, 0.24, 0.24, 0, h - 1.35, 0.35),
+    ];
+    for (let x = -span / 2 + 1.2; x <= span / 2 - 1.2; x += 2.2) {
+      trussParts.push(boxGeo(0.11, 1.25, 0.11, x, h - 0.72, -0.35));
+      trussParts.push(boxGeo(0.11, 1.25, 0.11, x, h - 0.72, 0.35));
+      trussParts.push(boxGeo(0.1, 1.65, 0.1, x + 0.6, h - 0.72, -0.35, 0, 0, 0.65));
+    }
+    const trussGeo = this.trackDisposable(mergeAll(trussParts));
+
+    const signTextures = signSpecs.map((sp) =>
+      this.trackDisposable(buildHighwaySignTexture(sp.route, sp.title, sp.sub, sp.theme)),
+    );
+    const checkBannerTex = this.trackDisposable(buildCheckeredTexture(20, 4));
+
+    const signBoardGeo = this.trackDisposable(new THREE.BoxGeometry(11.6, 2.75, 0.18));
+    const bannerGeo = this.trackDisposable(new THREE.BoxGeometry(13.5, 1.65, 0.22));
+    const ledStripGeo = this.trackDisposable(new THREE.BoxGeometry(11.4, 0.08, 0.12));
+    const lampMat = this.trackDisposable(
+      new THREE.MeshStandardMaterial({
+        color: 0xf4f8ff,
+        emissive: new THREE.Color(0xdbe8ff),
+        emissiveIntensity: 2.2,
+      }),
+    );
+
+    for (const g of gantryPositions) {
+      sampleTrackInto(this.table, g.s, samp);
+      const grp = new THREE.Group();
+      grp.position.set(samp.x, samp.y, samp.z);
+      grp.rotation.order = "YXZ";
+      grp.rotation.set(0, -samp.heading, 0);
+
+      grp.add(new THREE.Mesh(trussGeo, steelMat));
+
+      if (g.kind === "sign") {
+        const sMat = this.trackDisposable(
+          new THREE.MeshStandardMaterial({
+            map: signTextures[g.signIdx],
+            roughness: 0.35,
+            metalness: 0.18,
+            emissiveMap: signTextures[g.signIdx],
+            emissive: new THREE.Color(0xffffff),
+            emissiveIntensity: 0.38,
+          }),
+        );
+        const board = new THREE.Mesh(signBoardGeo, sMat);
+        board.position.set(0, h - 0.55, 0.52);
+        grp.add(board);
+
+        // Overhead sign illuminator bar
+        const bar = new THREE.Mesh(ledStripGeo, lampMat);
+        bar.position.set(0, h + 0.92, 0.98);
+        grp.add(bar);
+      } else {
+        const bMat = this.trackDisposable(
+          new THREE.MeshStandardMaterial({
+            map: checkBannerTex,
+            roughness: 0.3,
+            emissiveMap: checkBannerTex,
+            emissive: new THREE.Color(0xffffff),
+            emissiveIntensity: g.kind === "finish" ? 0.55 : 0.35,
+          }),
+        );
+        const banner = new THREE.Mesh(bannerGeo, bMat);
+        banner.position.set(0, h - 0.55, 0.52);
+        grp.add(banner);
+      }
+
+      this.scene.add(grp);
+    }
+
+    // Elevated Concrete & Steel Cross-Bridges (dramatic rhythm & architectural scale)
+    const bridgeParts: THREE.BufferGeometry[] = [
+      boxGeo(86, 2.4, 9.6, 0, 13.4, 0), // main box girder deck
+      boxGeo(86, 1.05, 0.45, 0, 15.1, -4.55), // parapet wall
+      boxGeo(86, 1.05, 0.45, 0, 15.1, 4.55),
+      boxGeo(2.2, 13.8, 3.6, -(ROAD_HALF + 6.8), 6.2, 0), // massive concrete piers
+      boxGeo(2.2, 13.8, 3.6, ROAD_HALF + 6.8, 6.2, 0),
+    ];
+    const bridgeGeo = this.trackDisposable(mergeAll(bridgeParts));
+    const soffitLampGeo = this.trackDisposable(new THREE.BoxGeometry(1.6, 0.12, 0.4));
+    const soffitMat = this.trackDisposable(
+      new THREE.MeshStandardMaterial({
+        color: 0xffecd0,
+        emissive: new THREE.Color(0xffd299),
+        emissiveIntensity: 2.5,
+      }),
+    );
+
+    for (let s = Math.max(sStart + 180, START_OFFSET + 380); s < sEnd - 220; s += 540) {
+      sampleTrackInto(this.table, s, samp);
+      const bridge = new THREE.Group();
+      bridge.position.set(samp.x, samp.y, samp.z);
+      bridge.rotation.order = "YXZ";
+      bridge.rotation.set(0, -samp.heading + 0.08, 0);
+      bridge.add(new THREE.Mesh(bridgeGeo, concreteMat));
+      for (const lx of [-6, 0, 6]) {
+        const l = new THREE.Mesh(soffitLampGeo, soffitMat);
+        l.position.set(lx, 12.12, 0);
+        bridge.add(l);
+      }
+      this.scene.add(bridge);
+    }
+  }
+
+  // ── Multi-Layered Architectural Cityscape, Trees & Urban Skyline ──────────
+  private buildCityscape(sStart: number, sEnd: number, maxAniso: number): void {
+    const rand = mulberry32(202604);
+    const archetypes = buildBuildingArchetypes();
+    archetypes.body.forEach((g) => this.trackDisposable(g));
+    archetypes.trim.forEach((g) => this.trackDisposable(g));
+    archetypes.roofLight.forEach((g) => this.trackDisposable(g));
+
+    // 5 Distinct High-Detail PBR Architectural Facade Materials
+    const facadeSets = ([0, 1, 2, 3, 4] as const).map((v) => buildFacadeMaterialSet(v, 500 + v * 137, maxAniso));
+    facadeSets.forEach((fs) => {
+      this.trackDisposable(fs.mat);
+      fs.textures.forEach((t) => this.trackDisposable(t));
+    });
+
+    const trimMat = this.trackDisposable(
+      new THREE.MeshStandardMaterial({
+        color: 0x262d3a,
+        roughness: 0.62,
+        metalness: 0.45,
+        envMapIntensity: 1.0,
+      }),
+    );
+    const beaconMat = this.trackDisposable(
+      new THREE.MeshStandardMaterial({
+        color: 0xff3b4e,
+        emissive: new THREE.Color(0xff2a3d),
+        emissiveIntensity: 2.6,
+        roughness: 0.2,
+      }),
+    );
+
     type Placement = {
-      arch: number;
-      mat: number;
       x: number;
+      y: number;
       z: number;
-      scaleX: number;
-      scaleY: number;
-      scaleZ: number;
-      heading: number;
-      roofY: number;
+      rotY: number;
+      sx: number;
+      sy: number;
+      sz: number;
+      tint: THREE.Color;
+      archetype: number;
+      facade: number;
     };
 
-    const placements: Placement[] = [];
-    const rnd = mulberry32(1337);
-    const every = 24;
-    const p = new THREE.Vector3();
-    const right = new THREE.Vector3();
+    const buckets: Placement[][] = Array.from({ length: archetypes.body.length }, () => []);
+    const samp: TrackSample = { ...this.scratchSample };
 
-    for (let s = 6; s < this.trackLength; s += every) {
-      const { heading } = this.sampleAt(s, p);
-      this.rightVector(heading, right);
+    const tintPalette = [
+      0xdce6f7,
+      0xc7d4ea,
+      0xe6dfd6,
+      0xd4dbe6,
+      0xcfd8e3,
+      0xdfd5cc,
+      0xc0cadb,
+    ];
 
-      for (const side of [-1, 1]) {
-        // Row 1: Continuous street-wall skyscrapers right behind the sidewalk promenade
-        const arch1 = Math.floor(rnd() * 3);
-        const mat1 = Math.floor(rnd() * 3);
-        const sx1 = 0.82 + rnd() * 0.38;
-        const sy1 = 0.65 + rnd() * 0.72;
-        const sz1 = 0.82 + rnd() * 0.38;
-        const offset1 = ROAD_HALF + 16.5 + rnd() * 4.5;
-        const baseHeights = [68, 52, 86];
-        placements.push({
-          arch: arch1,
-          mat: mat1,
-          x: p.x + right.x * side * offset1,
-          z: p.z + right.z * side * offset1,
-          scaleX: sx1,
-          scaleY: sy1,
-          scaleZ: sz1,
-          heading: -heading + (side < 0 ? 0 : Math.PI),
-          roofY: baseHeights[arch1] * sy1,
+    // Layer 1: Streetwall foreground buildings with organic cross-street gaps & setbacks
+    for (const side of [-1, 1] as const) {
+      let s = sStart + 18 + rand() * 14;
+      let blockBuildings = 0;
+      const blockLen = 3 + Math.floor(rand() * 3);
+      while (s < sEnd - 25) {
+        const depth = 16 + rand() * 16;
+        const width = 16 + rand() * 16;
+        const setback = BARRIER_HALF + SIDEWALK_WIDTH + 1.8 + rand() * 7.5;
+        sampleTrackInto(this.table, s, samp);
+
+        const lat = side * (setback + depth * 0.5);
+        const h = 24 + Math.pow(rand(), 1.35) * 84;
+        const archetype = h < 40 && rand() < 0.55 ? 4 : Math.floor(rand() * 5);
+        const facade = archetype === 4 ? 4 : Math.floor(rand() * 4);
+
+        buckets[archetype].push({
+          x: samp.x + samp.rx * lat,
+          y: Math.min(samp.y - 2.0, -1.6),
+          z: samp.z + samp.rz * lat,
+          rotY: -samp.heading + (side === 1 ? -Math.PI / 2 : Math.PI / 2),
+          sx: depth,
+          sy: h + Math.max(0, samp.y + 1.6),
+          sz: width,
+          tint: new THREE.Color(tintPalette[Math.floor(rand() * tintPalette.length)]),
+          archetype,
+          facade,
         });
 
-        // Row 2: Taller mid-block high-rises behind Row 1 for deep parallax
-        if (rnd() < 0.75) {
-          const arch2 = (arch1 + 1 + Math.floor(rnd() * 2)) % 3;
-          const mat2 = (mat1 + 1) % 3;
-          const sx2 = 0.95 + rnd() * 0.45;
-          const sy2 = 0.95 + rnd() * 0.85;
-          const sz2 = 0.95 + rnd() * 0.45;
-          const offset2 = ROAD_HALF + 42 + rnd() * 18;
-          const jitter = (rnd() - 0.5) * 10;
-          placements.push({
-            arch: arch2,
-            mat: mat2,
-            x: p.x + right.x * side * offset2 + Math.sin(heading) * jitter,
-            z: p.z + right.z * side * offset2 - Math.cos(heading) * jitter,
-            scaleX: sx2,
-            scaleY: sy2,
-            scaleZ: sz2,
-            heading: -heading + (rnd() - 0.5) * 0.18,
-            roofY: baseHeights[arch2] * sy2,
-          });
+        blockBuildings += 1;
+        if (blockBuildings >= blockLen) {
+          // Cross-avenue gap (opens view to deeper skyline & breaks repetitive tunnel wall!)
+          s += width + 18 + rand() * 18;
+          blockBuildings = 0;
+        } else {
+          s += width + 2.5 + rand() * 5.5;
         }
       }
     }
 
-    const m = new THREE.Matrix4();
-    const q = new THREE.Quaternion();
-    const pos = new THREE.Vector3();
-    const scale = new THREE.Vector3();
-    const yAxis = new THREE.Vector3(0, 1, 0);
+    // Layer 2: Mid-ground High-Rise Towers (52m–115m off highway)
+    for (const side of [-1, 1] as const) {
+      for (let s = sStart; s < sEnd; s += 38 + rand() * 26) {
+        sampleTrackInto(this.table, s, samp);
+        const lat = side * (56 + rand() * 58);
+        const sx = 22 + rand() * 24;
+        const sz = 22 + rand() * 26;
+        const sy = 62 + Math.pow(rand(), 1.25) * 145;
+        const archetype = sy > 125 ? 5 : Math.floor(rand() * 4);
+        const facade = Math.floor(rand() * 4);
 
-    // Group instances by (archetype, material) -> at most 9 InstancedMeshes for the entire city!
-    for (let archIdx = 0; archIdx < 3; archIdx += 1) {
-      const arch = archetypes[archIdx];
-      const archList = placements.filter((b) => b.arch === archIdx);
-      if (archList.length === 0) continue;
-
-      // Trim mesh shared across all materials of this archetype
-      const trimInst = new THREE.InstancedMesh(arch.trim, trimMat, archList.length);
-      trimInst.frustumCulled = false;
-      archList.forEach((b, i) => {
-        q.setFromAxisAngle(yAxis, b.heading);
-        pos.set(b.x, 0, b.z);
-        scale.set(b.scaleX, b.scaleY, b.scaleZ);
-        m.compose(pos, q, scale);
-        trimInst.setMatrixAt(i, m);
-      });
-      trimInst.instanceMatrix.needsUpdate = true;
-      scene.add(trimInst);
-
-      for (let matIdx = 0; matIdx < 3; matIdx += 1) {
-        const list = archList.filter((b) => b.mat === matIdx);
-        if (list.length === 0) continue;
-        const inst = new THREE.InstancedMesh(arch.facade, facadeMats[matIdx], list.length);
-        inst.frustumCulled = false;
-        list.forEach((b, i) => {
-          q.setFromAxisAngle(yAxis, b.heading);
-          pos.set(b.x, 0, b.z);
-          scale.set(b.scaleX, b.scaleY, b.scaleZ);
-          m.compose(pos, q, scale);
-          inst.setMatrixAt(i, m);
+        buckets[archetype].push({
+          x: samp.x + samp.rx * lat,
+          y: -1.8,
+          z: samp.z + samp.rz * lat,
+          rotY: -samp.heading + (rand() < 0.5 ? 0 : Math.PI / 2),
+          sx,
+          sy,
+          sz,
+          tint: new THREE.Color(tintPalette[Math.floor(rand() * tintPalette.length)]).multiplyScalar(0.86),
+          archetype,
+          facade,
         });
-        inst.instanceMatrix.needsUpdate = true;
-        scene.add(inst);
       }
     }
 
-    // Red rooftop aviation warning beacons atop the skyscrapers
-    const beaconGeo = new THREE.SphereGeometry(0.42, 8, 8);
-    const beaconInst = new THREE.InstancedMesh(beaconGeo, beaconMat, placements.length);
-    beaconInst.frustumCulled = false;
-    placements.forEach((b, i) => {
-      pos.set(b.x, b.roofY + 2.2, b.z);
-      q.identity();
-      scale.set(1, 1, 1);
-      m.compose(pos, q, scale);
-      beaconInst.setMatrixAt(i, m);
-    });
-    beaconInst.instanceMatrix.needsUpdate = true;
-    scene.add(beaconInst);
-
-    // Distant skyline ring so the horizon is packed with depth
-    const farGeo: THREE.BufferGeometry[] = [];
-    const frnd = mulberry32(5150);
-    for (let i = 0; i < 36; i += 1) {
-      const s = (i / 36) * this.trackLength;
-      const { heading } = this.sampleAt(s, p);
-      this.rightVector(heading, right);
-      const side = i % 2 === 0 ? -1 : 1;
-      const w = 28 + frnd() * 34;
-      const h = 110 + frnd() * 160;
-      const g = new THREE.BoxGeometry(w, h, w * 0.82);
-      g.translate(
-        p.x + right.x * side * (115 + frnd() * 180),
-        h / 2 - 6,
-        p.z + right.z * side * (115 + frnd() * 180),
-      );
-      farGeo.push(nonIndexed(g));
-    }
-    const far = new THREE.Mesh(
-      mergeGeometries(farGeo, false) ?? farGeo[0],
+    // Layer 3: Far Metropolitan Skyline Ridge (125m–290m off highway)
+    const farMat = this.trackDisposable(
       new THREE.MeshStandardMaterial({
-        color: 0x060a16,
-        roughness: 0.85,
-        metalness: 0.18,
-        emissive: 0x0d1636,
-        emissiveIntensity: 0.45,
+        color: 0x151e30,
+        roughness: 0.78,
+        metalness: 0.25,
+        emissive: new THREE.Color(0x28324a),
+        emissiveIntensity: 0.22,
       }),
     );
-    scene.add(far);
+    const farCount = Math.floor((sEnd - sStart) / 34) * 2;
+    const farGeo = this.trackDisposable(boxGeo(1, 1, 1, 0, 0.5, 0));
+    const farInst = new THREE.InstancedMesh(farGeo, farMat, farCount);
+    const dummy = new THREE.Object3D();
+    let fi = 0;
+    for (const side of [-1, 1] as const) {
+      for (let s = sStart; s < sEnd && fi < farCount; s += 36 + rand() * 28) {
+        sampleTrackInto(this.table, s, samp);
+        const lat = side * (135 + rand() * 155);
+        const w = 28 + rand() * 38;
+        const d = 28 + rand() * 38;
+        const h = 75 + Math.pow(rand(), 1.2) * 190;
+        dummy.position.set(samp.x + samp.rx * lat, -2, samp.z + samp.rz * lat);
+        dummy.rotation.set(0, -samp.heading, 0);
+        dummy.scale.set(w, h, d);
+        dummy.updateMatrix();
+        farInst.setMatrixAt(fi++, dummy.matrix);
+      }
+    }
+    farInst.count = fi;
+    farInst.instanceMatrix.needsUpdate = true;
+    this.scene.add(farInst);
+
+    // Emit instanced meshes grouped by (archetype, facade) for ultra-low draw calls
+    for (let arch = 0; arch < archetypes.body.length; arch += 1) {
+      const list = buckets[arch];
+      if (list.length === 0) continue;
+
+      // Trim & roof aviation lights shared across all facades of this archetype
+      const trimInst = new THREE.InstancedMesh(archetypes.trim[arch], trimMat, list.length);
+      const lightInst = new THREE.InstancedMesh(archetypes.roofLight[arch], beaconMat, list.length);
+
+      const byFacade: Placement[][] = Array.from({ length: facadeSets.length }, () => []);
+      for (let i = 0; i < list.length; i += 1) {
+        const p = list[i];
+        byFacade[p.facade].push(p);
+        dummy.position.set(p.x, p.y, p.z);
+        dummy.rotation.set(0, p.rotY, 0);
+        dummy.scale.set(p.sx, p.sy, p.sz);
+        dummy.updateMatrix();
+        trimInst.setMatrixAt(i, dummy.matrix);
+        lightInst.setMatrixAt(i, dummy.matrix);
+      }
+      trimInst.instanceMatrix.needsUpdate = true;
+      lightInst.instanceMatrix.needsUpdate = true;
+      this.scene.add(trimInst, lightInst);
+
+      for (let f = 0; f < byFacade.length; f += 1) {
+        const sub = byFacade[f];
+        if (sub.length === 0) continue;
+        const bodyInst = new THREE.InstancedMesh(archetypes.body[arch], facadeSets[f].mat, sub.length);
+        for (let i = 0; i < sub.length; i += 1) {
+          const p = sub[i];
+          dummy.position.set(p.x, p.y, p.z);
+          dummy.rotation.set(0, p.rotY, 0);
+          dummy.scale.set(p.sx, p.sy, p.sz);
+          dummy.updateMatrix();
+          bodyInst.setMatrixAt(i, dummy.matrix);
+          bodyInst.setColorAt(i, p.tint);
+        }
+        bodyInst.instanceMatrix.needsUpdate = true;
+        if (bodyInst.instanceColor) bodyInst.instanceColor.needsUpdate = true;
+        this.scene.add(bodyInst);
+      }
+    }
+
+    // Roadside urban street trees in concrete planters along sidewalks (rich foreground parallax!)
+    this.buildStreetTrees(sStart, sEnd);
   }
 
-  // ── cars ──────────────────────────────────────────────────────────────────
+  private buildStreetTrees(sStart: number, sEnd: number): void {
+    const rand = mulberry32(8192);
+    const step = 28;
+    const maxCount = Math.floor((sEnd - sStart) / step) * 2;
+
+    const planterGeo = this.trackDisposable(boxGeo(1.7, 0.55, 1.7, 0, 0.275, 0));
+    const trunkGeo = this.trackDisposable(new THREE.CylinderGeometry(0.12, 0.19, 3.1, 7));
+    trunkGeo.translate(0, 1.75, 0);
+
+    // Multi-cluster organic tree crown (NOT a single plastic sphere or cone)
+    const crownParts = [
+      new THREE.IcosahedronGeometry(1.45, 1).translate(0, 3.9, 0),
+      new THREE.IcosahedronGeometry(1.15, 1).translate(0.75, 3.45, 0.35),
+      new THREE.IcosahedronGeometry(1.1, 1).translate(-0.7, 3.55, -0.3),
+      new THREE.IcosahedronGeometry(1.05, 1).translate(0.15, 4.65, -0.25),
+    ];
+    const crownGeo = this.trackDisposable(mergeAll(crownParts));
+
+    const planterMat = this.trackDisposable(new THREE.MeshStandardMaterial({ color: 0x3b404b, roughness: 0.92 }));
+    const trunkMat = this.trackDisposable(new THREE.MeshStandardMaterial({ color: 0x2a2320, roughness: 0.95 }));
+    const crownMat = this.trackDisposable(
+      new THREE.MeshStandardMaterial({
+        color: 0x192a22,
+        roughness: 0.88,
+        metalness: 0.02,
+      }),
+    );
+
+    const planters = new THREE.InstancedMesh(planterGeo, planterMat, maxCount);
+    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, maxCount);
+    const crowns = new THREE.InstancedMesh(crownGeo, crownMat, maxCount);
+
+    const dummy = new THREE.Object3D();
+    const samp: TrackSample = { ...this.scratchSample };
+    let ti = 0;
+
+    for (let s = sStart + 18; s < sEnd - 30 && ti < maxCount; s += step) {
+      sampleTrackInto(this.table, s, samp);
+      for (const side of [-1, 1] as const) {
+        if (rand() < 0.28 || ti >= maxCount) continue;
+        const lat = side * (ROAD_HALF + 3.45);
+        const scale = 0.82 + rand() * 0.42;
+        dummy.position.set(samp.x + samp.rx * lat, samp.y + samp.ry * lat + 0.16, samp.z + samp.rz * lat);
+        dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        planters.setMatrixAt(ti, dummy.matrix);
+
+        dummy.scale.set(scale, scale, scale);
+        dummy.updateMatrix();
+        trunks.setMatrixAt(ti, dummy.matrix);
+        crowns.setMatrixAt(ti, dummy.matrix);
+        ti += 1;
+      }
+    }
+    planters.count = ti;
+    trunks.count = ti;
+    crowns.count = ti;
+    planters.instanceMatrix.needsUpdate = true;
+    trunks.instanceMatrix.needsUpdate = true;
+    crowns.instanceMatrix.needsUpdate = true;
+    this.scene.add(planters, trunks, crowns);
+  }
+
+  // ── Cars ──────────────────────────────────────────────────────────────────
   private buildCars(): void {
-    const lanes = LANE_SETS[Math.min(4, Math.max(1, this.seeds.length))] ?? LANE_SETS[4];
-    this.seeds.forEach((seed, index) => {
-      const model = createCarModel(seed.carId, seed.colorIndex, this.assets);
+    const laneSlots =
+      this.racers.length === 1
+        ? [0]
+        : this.racers.length === 2
+          ? [-2.35, 2.35]
+          : this.racers.length === 3
+            ? [-4.4, 0, 4.4]
+            : [-6.5, -2.2, 2.2, 6.5];
+
+    this.racers.forEach((seed, idx) => {
+      const model = createCarModel(seed.carId, seed.colorIndex, this.carAssets);
+      model.group.rotation.order = "YXZ";
+      model.chassis.rotation.order = "YXZ";
       this.scene.add(model.group);
-      const lane = lanes[index % lanes.length];
-      const p = new THREE.Vector3();
-      this.sampleAt(0, p);
-      model.group.position.copy(p);
+
+      const baseLane = laneSlots[idx % laneSlots.length];
+      // Stagger grid slightly like a real street launch
+      const startS = START_OFFSET - 3.6 - (idx % 2) * 1.4;
+      const samp = sampleTrackInto(this.table, startS, this.scratchSample);
+
       this.cars.push({
+        seed,
         model,
-        lane,
-        vis: 0,
-        s: 0,
-        lastS: 0,
-        initialized: false,
-        finished: false,
-        coast: 0,
-        extra: 0,
-        speed: 0,
+        baseLane,
+        lane: baseLane,
+        laneVel: 0,
+        s: startS,
+        v: 0,
+        accel: 0,
+        lastTargetS: startS,
+        targetVel: 0,
         spin: 0,
-        heading: 0,
-        curvature: 0,
-        pos: new THREE.Vector3(),
+        pitch: 0,
+        pitchVel: 0,
+        roll: 0,
+        rollVel: 0,
+        heave: 0,
+        heaveVel: 0,
+        steer: 0,
+        slipAngle: 0,
+        brakeAmount: 0.45, // hold brake lights on starting grid!
+        squatKick: 0,
+        lastKeySeen: 0,
+        worldPos: new THREE.Vector3(samp.x + samp.rx * baseLane, samp.y + samp.ry * baseLane, samp.z + samp.rz * baseLane),
+        heading: samp.heading,
+        roadPitch: samp.pitch,
+        roadBank: samp.bank,
+        curvature: samp.curvature,
       });
     });
   }
 
-  // ── weather ───────────────────────────────────────────────────────────────
-  private buildWeather(): void {
-    const count = this.lowPower ? 240 : 620;
-    this.rainCount = count;
-    const positions = new Float32Array(count * 6);
-    const base = new Float32Array(count * 3);
-    const rnd = mulberry32(31337);
-    for (let i = 0; i < count; i += 1) {
-      base[i * 3] = (rnd() - 0.5) * 54;
-      base[i * 3 + 1] = rnd() * 26;
-      base[i * 3 + 2] = 16 - rnd() * 76;
-    }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-    this.rain = new THREE.LineSegments(
-      geo,
-      new THREE.LineBasicMaterial({
-        color: 0xc4d8ff,
-        transparent: true,
-        opacity: 0.22,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        toneMapped: false,
-        fog: false,
-      }),
-    );
-    this.rain.frustumCulled = false;
-    this.rainBase = base;
-    this.rain.renderOrder = 3;
-    this.scene.add(this.rain);
-    this.writeRain(0);
+  // ── Grounded Mechanical Driving Physics & Suspension Loop ─────────────────
+  private updateCars(view: SceneViewState, dt: number, nowSec: number, snap: boolean): void {
+    const perfNow = performance.now();
+    const playerKeyAt = view.playerKeyAt ?? 0;
+    const playerTypoAt = view.playerTypoAt ?? 0;
 
-    // wheel spray
-    const sprayCount = this.lowPower ? 120 : 320;
-    this.sprayCount = sprayCount;
-    const sp = new Float32Array(sprayCount * 3);
-    this.sprayData = new Float32Array(sprayCount * 4);
-    this.sprayVel = new Float32Array(sprayCount * 3);
-    this.sprayLife = new Float32Array(sprayCount);
-    for (let i = 0; i < sprayCount; i += 1) sp[i * 3 + 1] = -50;
-    const sgeo = new THREE.BufferGeometry();
-    sgeo.setAttribute("position", new THREE.BufferAttribute(sp, 3));
-    this.spray = new THREE.Points(
-      sgeo,
-      new THREE.PointsMaterial({
-        color: 0xdce8ff,
-        size: 0.34,
-        transparent: true,
-        opacity: 0.4,
-        depthWrite: false,
-        blending: THREE.AdditiveBlending,
-        sizeAttenuation: true,
-        toneMapped: false,
-        fog: false,
-      }),
-    );
-    this.spray.frustumCulled = false;
-    this.scene.add(this.spray);
-  }
-
-  private rainSpeed = 0;
-
-  private writeRain(dt: number): void {
-    if (!this.rain || !this.rainBase) return;
-    const attr = this.rain.geometry.getAttribute("position") as THREE.BufferAttribute;
-    const arr = attr.array as Float32Array;
-    const base = this.rainBase;
-    const fall = 22 * dt;
-    const drift = dt * (24 + this.rainSpeed * 0.85);
-    for (let i = 0; i < this.rainCount; i += 1) {
-      let x = base[i * 3] + dt * 2.4;
-      let y = base[i * 3 + 1] - fall;
-      let z = base[i * 3 + 2] + drift;
-      if (x > 27) x -= 54;
-      if (y < 0) y += 26;
-      if (z > 16) z -= 92;
-      base[i * 3] = x;
-      base[i * 3 + 1] = y;
-      base[i * 3 + 2] = z;
-      const o = i * 6;
-      arr[o] = x;
-      arr[o + 1] = y;
-      arr[o + 2] = z;
-      arr[o + 3] = x - 0.06;
-      arr[o + 4] = y + 0.6;
-      arr[o + 5] = z + 0.14;
-    }
-    attr.needsUpdate = true;
-  }
-
-  private updateSpray(dt: number): void {
-    if (!this.spray || !this.sprayData) return;
-    const attr = this.spray.geometry.getAttribute("position") as THREE.BufferAttribute;
-    const arr = attr.array as Float32Array;
-    const data = this.sprayData;
-    let cursor = this.sprayCursor;
-
-    for (let i = 0; i < this.sprayCount; i += 1) {
-      const o = i * 4;
-      if (data[o + 3] > 0) {
-        data[o + 3] -= dt;
-        data[o] += this.sprayVel[i * 3] * dt;
-        data[o + 1] += this.sprayVel[i * 3 + 1] * dt;
-        data[o + 2] += this.sprayVel[i * 3 + 2] * dt;
-        this.sprayVel[i * 3 + 1] -= 7 * dt;
-        if (data[o + 1] < 0.02) data[o + 3] = 0;
-      }
-      if (data[o + 3] > 0) {
-        arr[i * 3] = data[o];
-        arr[i * 3 + 1] = data[o + 1];
-        arr[i * 3 + 2] = data[o + 2];
-      } else {
-        arr[i * 3 + 1] = -60;
-      }
-    }
-
-    for (const car of this.cars) {
-      if (car.speed < 14) continue;
-      const emits = car.speed > 55 ? 3 : 2;
-      for (let e = 0; e < emits; e += 1) {
-        const i = cursor % this.sprayCount;
-        cursor += 1;
-        const o = i * 4;
-        const back = this.tmpA.set(Math.sin(car.heading), 0, -Math.cos(car.heading)).multiplyScalar(2.1);
-        const side = this.tmpB.set(Math.cos(car.heading), 0, Math.sin(car.heading)).multiplyScalar((Math.random() - 0.5) * 1.7);
-        data[o] = car.pos.x - back.x + side.x;
-        data[o + 1] = 0.18 + Math.random() * 0.2;
-        data[o + 2] = car.pos.z - back.z + side.z;
-        data[o + 3] = 0.45 + Math.random() * 0.4;
-        this.sprayVel[i * 3] = -back.x * car.speed * 0.16 + (Math.random() - 0.5) * 2;
-        this.sprayVel[i * 3 + 1] = 1.6 + Math.random() * 2.4;
-        this.sprayVel[i * 3 + 2] = -back.z * car.speed * 0.16 + (Math.random() - 0.5) * 2;
-      }
-    }
-    this.sprayCursor = cursor;
-    attr.needsUpdate = true;
-  }
-
-  private sprayVel = new Float32Array(0);
-  private sprayCursor = 0;
-
-  // ── lifecycle ─────────────────────────────────────────────────────────────
-  private resize(): void {
-    if (this.disposed) return;
-    const w = Math.max(1, this.canvas.clientWidth || window.innerWidth);
-    const h = Math.max(1, this.canvas.clientHeight || window.innerHeight);
-    this.renderer.setPixelRatio(this.currentRatio);
-    this.renderer.setSize(w, h, false);
-    this.composer?.setSize(w, h);
-    if (this.fxaa) {
-      const res = this.fxaa.material.uniforms["resolution"] as { value: THREE.Vector2 } | undefined;
-      if (res) res.value.set(1 / (w * this.currentRatio), 1 / (h * this.currentRatio));
-    }
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
-  }
-
-  setCameraMode(mode: CameraMode): void {
-    if (mode === this.cameraMode) return;
-    this.cameraMode = mode;
-    this.snap = true;
-  }
-
-  cycleCamera(): CameraMode {
-    const i = CAMERA_MODES.indexOf(this.cameraMode);
-    const next = CAMERA_MODES[(i + 1) % CAMERA_MODES.length];
-    this.setCameraMode(next);
-    return next;
-  }
-
-  setInstantFollow(on: boolean): void {
-    this.instantFollow = on;
-  }
-
-  debugInfo(): {
-    samples: number;
-    trackLength: number;
-    raceDist: number;
-    maxCurvature: number;
-    minRadius: number;
-    turns: number;
-    reversals: number;
-    lateralRange: number;
-    cars: { s: number; x: number; z: number; heading: number; speed: number }[];
-  } {
-    let maxCurv = 0;
-    let turns = 0;
-    let reversals = 0;
-    let lastSign = 0;
-    let minX = Infinity;
-    let maxX = -Infinity;
-    for (let i = 0; i < this.samples; i += 1) {
-      const k = this.sk[i];
-      if (Math.abs(k) > maxCurv) maxCurv = Math.abs(k);
-      if (Math.abs(k) > 1e-4) {
-        turns += 1;
-        const sign = Math.sign(k);
-        if (lastSign !== 0 && sign !== lastSign) reversals += 1;
-        lastSign = sign;
-      }
-      if (this.sx[i] < minX) minX = this.sx[i];
-      if (this.sx[i] > maxX) maxX = this.sx[i];
-    }
-    return {
-      samples: this.samples,
-      trackLength: Math.round(this.trackLength),
-      raceDist: Math.round(this.raceDist),
-      maxCurvature: Number(maxCurv.toFixed(4)),
-      minRadius: maxCurv > 0 ? Math.round(1 / maxCurv) : 0,
-      turns,
-      reversals,
-      lateralRange: Math.round(maxX - minX),
-      cars: this.cars.map((c) => ({
-        s: Math.round(c.s),
-        x: Number(c.pos.x.toFixed(2)),
-        z: Number(c.pos.z.toFixed(2)),
-        heading: Number(c.heading.toFixed(3)),
-        speed: Number(c.speed.toFixed(1)),
-      })),
-    };
-  }
-
-  renderOnce(): void {
-    if (this.disposed) return;
-    if (this.bloomOn && this.composer) this.composer.render();
-    else this.renderer.render(this.scene, this.camera);
-  }
-
-  private fatal(error: Error): void {
-    if (this.disposed) return;
-    if (this.onError) this.onError(error);
-    else console.error("[speedracer] renderer", error);
-    this.dispose();
-  }
-
-  dispose(): void {
-    if (this.disposed) {
-      cancelAnimationFrame(this.raf);
-      return;
-    }
-    this.disposed = true;
-    cancelAnimationFrame(this.raf);
-    if (this.onContextLost) this.canvas.removeEventListener("webglcontextlost", this.onContextLost);
-    if (this.onWindowResize) window.removeEventListener("resize", this.onWindowResize);
-    this.resizeObserver?.disconnect();
-
-    const geos = new Set<THREE.BufferGeometry>();
-    const mats = new Set<THREE.Material>();
-    const texs = new Set<THREE.Texture>();
-    const walk = (root: THREE.Object3D) => {
-      root.traverse((obj) => {
-        const mesh = obj as THREE.Mesh;
-        if (mesh.geometry instanceof THREE.BufferGeometry) geos.add(mesh.geometry);
-        const mat = (obj as unknown as { material?: THREE.Material | THREE.Material[] }).material;
-        if (!mat) return;
-        (Array.isArray(mat) ? mat : [mat]).forEach((mm) => {
-          if (!mm) return;
-          mats.add(mm);
-          const rec = mm as unknown as Record<string, unknown>;
-          for (const key of ["map", "normalMap", "emissiveMap", "alphaMap", "roughnessMap", "metalnessMap"]) {
-            const t = rec[key];
-            if (t instanceof THREE.Texture) texs.add(t);
-          }
-        });
-      });
-    };
-    walk(this.scene);
-    geos.forEach((g) => g.dispose());
-    mats.forEach((mm) => mm.dispose());
-    texs.forEach((t) => t.dispose());
-    this.signMaterials.forEach((mm) => mm.dispose());
-    this.assets.dispose();
-    this.envTarget?.dispose();
-    this.bloom?.dispose();
-    this.composer?.dispose?.();
-    this.composer = null;
-    this.renderer.dispose();
-  }
-
-  // ── frame ─────────────────────────────────────────────────────────────────
-  private animate = (time: number): void => {
-    if (this.disposed) return;
-    this.raf = requestAnimationFrame(this.animate);
-    const rawDt = Math.min(0.1, Math.max(0, (time - this.lastTime) / 1000));
-    this.lastTime = time;
-    if (rawDt <= 0) return;
-    const dt = rawDt;
-    const nowSec = time / 1000;
-
-    const view = this.getViewState();
-    if (view.phase !== this.phase) {
-      if (view.phase === "racing" && this.phase === "countdown") this.snap = true;
-      this.phase = view.phase;
-    }
-
-    this.updateCars(view, dt, nowSec);
-    this.updateCamera(view, dt, nowSec);
-    this.updateWorld();
-    this.writeRain(dt);
-    if (!this.lowPower) this.updateSpray(dt);
-
-    if (this.bloomOn && this.composer) this.composer.render();
-    else this.renderer.render(this.scene, this.camera);
-
-    if (this.cine) {
-      this.cine.uniforms["uTime"].value = nowSec;
-      this.cine.uniforms["uSpeed"].value = this.speedNorm;
-    }
-    this.updateQuality(rawDt);
-
-    if (!this.started) {
-      this.started = true;
-      this.onReady?.();
-    }
-  };
-
-  private updateCars(view: SceneViewState, dt: number, nowSec: number): void {
-    const p = new THREE.Vector3();
-    const right = new THREE.Vector3();
     for (let i = 0; i < this.cars.length; i += 1) {
       const car = this.cars[i];
       const target = view.targets[i];
-      const tp = Math.max(0, Math.min(1, target?.progress ?? 0));
+      const progress = clamp(target?.progress ?? 0, 0, 1);
       const finished = Boolean(target?.finished);
 
-      if (!car.initialized) {
-        car.initialized = true;
-        car.vis = tp;
+      let targetS: number;
+      if (view.phase === "countdown") {
+        targetS = START_OFFSET - 3.6 - (i % 2) * 1.4;
+      } else if (finished) {
+        // Coast smoothly past finish line instead of slamming into an invisible wall
+        targetS = Math.max(car.s + car.v * dt * 0.96, START_OFFSET + this.raceDist + 65 + i * 6);
       } else {
-        const k = this.instantFollow ? 1 : 1 - Math.exp(-dt * (finished ? 10 : 9.5));
-        car.vis += (tp - car.vis) * k;
-      }
-      car.vis = Math.max(0, Math.min(1, car.vis));
-
-      if (finished && !car.finished) {
-        car.finished = true;
-        car.coast = Math.max(26, car.speed);
-      }
-      if (car.finished) {
-        car.extra += car.coast * dt;
-        car.coast *= Math.exp(-dt * 1.2);
-        if (car.coast < 0.4) car.coast = 0;
-        car.extra = Math.min(car.extra, 120);
+        targetS = START_OFFSET + progress * this.raceDist;
       }
 
-      const s = this.raceDist * car.vis + car.extra;
-      const rawSpeed = dt > 0 ? Math.max(0, (s - car.lastS) / dt) : 0;
-      car.lastS = s;
-      car.s = s;
-      car.speed += (rawSpeed - car.speed) * (1 - Math.exp(-dt * 5.5));
+      const prevV = car.v;
 
-      const { heading, curvature } = this.sampleAt(s, p);
-      this.rightVector(heading, right);
-      car.heading = heading;
-      car.curvature = curvature;
-      car.pos.set(p.x + right.x * car.lane, 0.04, p.z + right.z * car.lane);
+      if (snap || this.instantFollow) {
+        car.s = targetS;
+        car.v = view.phase === "racing" ? 38 : 0;
+        car.accel = 0;
+        car.lastTargetS = targetS;
+        car.targetVel = car.v;
+      } else if (view.phase === "countdown") {
+        car.s = lerp(car.s, targetS, 1 - Math.exp(-dt * 8));
+        car.v = 0;
+        car.accel = 0;
+        car.lastTargetS = targetS;
+        car.targetVel = 0;
+        // Subtle idle engine vibration on the starting grid
+        car.heave = Math.sin(nowSec * 34 + i * 2.1) * 0.004;
+        car.brakeAmount = 0.72; // holding brake pedal waiting for green light
+      } else {
+        // Estimate smooth desired velocity from target progress rate
+        const rawDelta = targetS - car.lastTargetS;
+        if (rawDelta > 0.001) {
+          const instVel = clamp(rawDelta / Math.max(dt, 0.016), 0, 125);
+          car.targetVel = lerp(car.targetVel, instVel, 1 - Math.exp(-dt * 6.5));
+          car.lastTargetS = targetS;
+        } else {
+          // Decay expected cruising speed gradually when no new keystroke arrives
+          car.targetVel *= Math.exp(-dt * (i === 0 ? 3.2 : 2.2));
+        }
 
-      const speedN = Math.min(1, car.speed / 62);
-      car.spin += (car.speed / 0.36) * dt;
-      const bob = speedN * 0.012 * Math.sin(nowSec * 16 + i * 1.7);
+        // Detect player keystroke impulse & typo braking
+        let typoBraking = false;
+        if (i === 0) {
+          if (playerKeyAt > car.lastKeySeen) {
+            car.lastKeySeen = playerKeyAt;
+            car.squatKick = Math.min(1.0, car.squatKick + 0.42);
+          }
+          typoBraking = playerTypoAt > 0 && perfNow - playerTypoAt < 460;
+        }
+        car.squatKick *= Math.exp(-dt * 8.5);
+
+        // Critically-damped spring-damper longitudinal controller:
+        // Gives weighty acceleration, smooth momentum carryover, and real braking!
+        const errorS = targetS - car.s;
+        const kp = i === 0 ? 18.5 : 14.0;
+        const kd = i === 0 ? 7.6 : 6.6;
+        let desiredAccel = kp * errorS + kd * (car.targetVel - car.v);
+
+        if (typoBraking) {
+          // Hard brake tap on typo: real deceleration & nose-dive
+          desiredAccel = Math.min(desiredAccel, -32);
+        }
+        desiredAccel = clamp(desiredAccel, -46, 52);
+
+        car.v = clamp(car.v + desiredAccel * dt, 0, 132);
+        // Never drift backwards past start or far ahead of target progress
+        car.s += car.v * dt;
+        if (!finished && car.s > targetS + 3.2) {
+          car.s = lerp(car.s, targetS + 3.2, 1 - Math.exp(-dt * 12));
+          car.v = Math.min(car.v, car.targetVel);
+        }
+        if (car.s < START_OFFSET - 8) car.s = START_OFFSET - 8;
+
+        const rawAccel = (car.v - prevV) / Math.max(dt, 0.001);
+        car.accel = lerp(car.accel, clamp(rawAccel, -45, 45), 1 - Math.exp(-dt * 10));
+
+        // Brake lights flare on typo, hard deceleration, or standstill
+        const brakeTarget = typoBraking
+          ? 1.0
+          : car.accel < -5.5
+            ? clamp((-car.accel - 5.5) / 22, 0, 1)
+            : car.v < 1.2 && !finished
+              ? 0.55
+              : 0;
+        car.brakeAmount = lerp(car.brakeAmount, brakeTarget, 1 - Math.exp(-dt * 14));
+      }
+
+      // Sample 3D expressway geometry at car's exact s position
+      const samp = sampleTrackInto(this.table, car.s, this.scratchSample);
+
+      // Subtle natural racing-line apex tuck (clamped inside lane so cars never clip)
+      const apexOffset = clamp(samp.curvature * 580, -0.78, 0.78);
+      const targetLane = clamp(car.baseLane + apexOffset, -ROAD_HALF + 2.1, ROAD_HALF - 2.1);
+      const laneForce = (targetLane - car.lane) * 9.5 - car.laneVel * 5.4;
+      car.laneVel += laneForce * dt;
+      car.lane += car.laneVel * dt;
+
+      // Exact physical wheel rotation (zero tire-slip ice-skating!)
+      car.spin += (car.v / car.model.wheelRadius) * dt;
+
+      // Speed-dependent lateral G & chassis body roll + subtle rear slip angle
+      const speed01 = clamp(car.v / 85, 0, 1.25);
+      const lateralG = car.v * car.v * samp.curvature; // positive turning right
+      const targetSlip = clamp(lateralG * 0.0038 + car.laneVel * 0.012, -0.055, 0.055);
+      car.slipAngle = lerp(car.slipAngle, targetSlip, 1 - Math.exp(-dt * 9));
+
+      // Front steering knuckle angle matches curvature + lateral lane velocity
+      const targetSteer = clamp(-samp.curvature * 24 - car.laneVel * 0.075 + car.slipAngle * 0.35, -0.38, 0.38);
+      car.steer = lerp(car.steer, targetSteer, 1 - Math.exp(-dt * 14));
+
+      // Sprung Chassis Pitch (squat on throttle/keystroke, dive on brake/typo)
+      const targetPitch = clamp(
+        car.accel * 0.00145 + car.squatKick * 0.015 - car.brakeAmount * 0.026,
+        -0.042,
+        0.036,
+      );
+      const pitchAccel = (targetPitch - car.pitch) * 68 - car.pitchVel * 11.5;
+      car.pitchVel += pitchAccel * dt;
+      car.pitch += car.pitchVel * dt;
+
+      // Sprung Chassis Roll (lean outward into high-speed corners)
+      const targetRoll = clamp(lateralG * 0.0042 - car.laneVel * 0.018, -0.055, 0.055);
+      const rollAccel = (targetRoll - car.roll) * 62 - car.rollVel * 10.5;
+      car.rollVel += rollAccel * dt;
+      car.roll += car.rollVel * dt;
+
+      // Road-surface micro-suspension heave (absorbs asphalt joints & speed texture!)
+      if (view.phase !== "countdown") {
+        const jointPulse = Math.sin(car.s * (Math.PI * 2 / 16)) * 0.0055 * speed01;
+        const grainRipple =
+          (Math.sin(car.s * 1.45 + i) * 0.003 + Math.sin(car.s * 3.7 + i * 2) * 0.0018) * speed01;
+        const squatDrop = -Math.max(0, car.accel) * 0.00045 - car.squatKick * 0.008;
+        const targetHeave = jointPulse + grainRipple + squatDrop;
+        const heaveAccel = (targetHeave - car.heave) * 145 - car.heaveVel * 16;
+        car.heaveVel += heaveAccel * dt;
+        car.heave += car.heaveVel * dt;
+      }
+
+      // Compute exact road surface height at car's lateral position (accounting for subtle crown)
+      const crownY = 0.025 * (1 - clamp(Math.abs(car.lane) / ROAD_HALF, 0, 1));
+      const wx = samp.x + samp.rx * car.lane;
+      const wy = samp.y + samp.ry * car.lane + crownY;
+      const wz = samp.z + samp.rz * car.lane;
+
+      car.worldPos.set(wx, wy, wz);
+      car.heading = samp.heading;
+      car.roadPitch = samp.pitch;
+      car.roadBank = samp.bank;
+      car.curvature = samp.curvature;
+
+      // Root group sits FLUSH on road surface (wheels stay 100% glued to tarmac!)
       const g = car.model.group;
-      g.position.set(car.pos.x, car.pos.y + bob, car.pos.z);
-      g.rotation.set(0, -heading, 0);
-      const lean = THREE.MathUtils.clamp(-curvature * car.speed * 0.05, -0.09, 0.09);
-      g.rotation.z = lean + Math.sin(nowSec * 1.3 + i) * 0.003;
-      g.rotation.x = THREE.MathUtils.clamp(-speedN * 0.012, -0.02, 0.02);
+      g.position.set(wx, wy, wz);
+      g.rotation.set(samp.pitch, -samp.heading - car.slipAngle, samp.bank);
 
-      const steer = THREE.MathUtils.clamp(-curvature * 26, -0.42, 0.42);
-      for (const pivot of car.model.frontPivots) pivot.rotation.y = steer;
-      for (const wheel of car.model.wheels) wheel.rotation.x = -car.spin;
+      // Sprung chassis handles suspension heave, acceleration squat, brake dive, and corner roll!
+      const ch = car.model.chassis;
+      ch.position.y = clamp(car.heave, -0.045, 0.035);
+      ch.rotation.set(car.pitch, 0, car.roll);
 
-      const under = car.model.underglow.material as THREE.MeshBasicMaterial;
-      under.opacity = 0.54 + speedN * 0.22 + Math.sin(nowSec * 3.2 + i * 1.3) * 0.05;
+      // Spin all 4 wheels & steer front knuckles
+      for (const w of car.model.wheels) {
+        w.rotation.x = -car.spin;
+      }
+      for (const p of car.model.frontPivots) {
+        p.rotation.y = car.steer;
+      }
+      car.model.setBrake(car.brakeAmount);
     }
-    this.rainSpeed = this.cars[0]?.speed ?? 0;
   }
 
-  private updateCamera(view: SceneViewState, dt: number, nowSec: number): void {
+  // ── Dynamic Lighting Follow (Shadows, Headlights & Overhead Streetlamps) ──
+  private updateDynamicLights(): void {
     const player = this.cars[0];
     if (!player) return;
 
-    const h = player.heading;
-    const fwd = this.forwardVector(h, this.tmpA);
-    const right = this.rightVector(h, this.tmpB);
-    const px = player.pos.x;
-    const pz = player.pos.z;
+    const px = player.worldPos.x;
+    const py = player.worldPos.y;
+    const pz = player.worldPos.z;
 
-    let dist = 8.4;
-    let height = 3.5;
-    let lookAhead = 13;
-    let lookHeight = 0.55;
-    let fov = 62;
-    let lateral = 0.5;
+    // Anchor sky dome horizontally so horizon stays infinite
+    this.skyMesh.position.set(px, 0, pz);
 
-    if (view.phase === "countdown") {
-      const orbit = this.reducedMotion ? 0 : Math.sin(nowSec * 0.5) * 0.7;
-      this.camPos.set(px - fwd.x * 8.6 + right.x * (2.6 + orbit), 1.62, pz - fwd.z * 8.6 + right.z * (2.6 + orbit));
-      this.camLook.set(px + fwd.x * 2, 0.9, pz + fwd.z * 2);
-      fov = 46;
-    } else {
-      switch (this.cameraMode) {
-        case "close":
-          dist = 5.6;
-          height = 2.35;
-          lookAhead = 15;
-          lookHeight = 0.7;
-          fov = 70;
-          lateral = 0.32;
-          break;
-        case "hood":
-          dist = -1.5;
-          height = 1.18;
-          lookAhead = 26;
-          lookHeight = 0.75;
-          fov = 80;
-          lateral = 0.26;
-          break;
-        case "far":
-          dist = 13.5;
-          height = 5.6;
-          lookAhead = 10;
-          lookHeight = 0.5;
-          fov = 56;
-          lateral = 0.75;
-          break;
-        case "chase":
-        default:
-          dist = 8.4;
-          height = 3.5;
-          lookAhead = 13;
-          lookHeight = 0.55;
-          fov = 62;
-          lateral = 0.5;
-          break;
-      }
-      const sn = this.speedNorm;
-      fov += sn * 14;
-      dist -= sn * 0.5;
-      const tx = px - fwd.x * dist + right.x * lateral;
-      const ty = height + sn * 0.1;
-      const tz = pz - fwd.z * dist + right.z * lateral;
-      const lx = px + fwd.x * (lookAhead + sn * 5) + right.x * lateral * 0.5;
-      const ly = lookHeight;
-      const lz = pz + fwd.z * (lookAhead + sn * 5) + right.z * lateral * 0.5;
+    // Move shadow-casting directional key light smoothly with player car
+    this.keyTarget.position.set(px, py, pz);
+    this.keyLight.position.set(px - 22, py + 42, pz + 18);
 
-      if (this.snap || this.firstFrame || this.instantFollow) {
-        this.camPos.set(tx, ty + (view.phase === "racing" && this.snap ? 0.9 : 0), tz);
-        this.camLook.set(lx, ly, lz);
-        this.camera.fov = fov;
-        this.camera.updateProjectionMatrix();
-        this.snap = false;
-      } else {
-        const kp = 1 - Math.exp(-dt * 6.5);
-        this.camPos.x += (tx - this.camPos.x) * kp;
-        this.camPos.y += (ty - this.camPos.y) * kp;
-        this.camPos.z = tz;
-        const kl = 1 - Math.exp(-dt * 8);
-        this.camLook.x += (lx - this.camLook.x) * kl;
-        this.camLook.y += (ly - this.camLook.y) * kl;
-        this.camLook.z = lz;
-        const kf = 1 - Math.exp(-dt * 3.4);
-        const nf = this.camera.fov + (fov - this.camera.fov) * kf;
-        if (Math.abs(nf - this.camera.fov) > 0.004) {
-          this.camera.fov = nf;
-          this.camera.updateProjectionMatrix();
+    // Update real player headlight SpotLights pointing down the wet road ahead
+    const sinH = Math.sin(player.heading);
+    const cosH = Math.cos(player.heading);
+    const cosP = Math.cos(player.roadPitch);
+    const sinP = Math.sin(player.roadPitch);
+    this.scratchForward.set(sinH * cosP, sinP, -cosH * cosP);
+    this.scratchRight.set(cosH, 0, sinH);
+
+    const noseDist = player.model.length * 0.48;
+    const latOffset = player.model.width * 0.3;
+    const lampY = py + 0.66;
+
+    this.headSpotL.position.set(
+      px + this.scratchForward.x * noseDist - this.scratchRight.x * latOffset,
+      lampY + this.scratchForward.y * noseDist,
+      pz + this.scratchForward.z * noseDist - this.scratchRight.z * latOffset,
+    );
+    this.headTargetL.position.set(
+      px + this.scratchForward.x * 26 - this.scratchRight.x * (latOffset + 1.1),
+      py + this.scratchForward.y * 26 - 0.5,
+      pz + this.scratchForward.z * 26 - this.scratchRight.z * (latOffset + 1.1),
+    );
+
+    this.headSpotR.position.set(
+      px + this.scratchForward.x * noseDist + this.scratchRight.x * latOffset,
+      lampY + this.scratchForward.y * noseDist,
+      pz + this.scratchForward.z * noseDist + this.scratchRight.z * latOffset,
+    );
+    this.headTargetR.position.set(
+      px + this.scratchForward.x * 26 + this.scratchRight.x * (latOffset + 1.1),
+      py + this.scratchForward.y * 26 - 0.5,
+      pz + this.scratchForward.z * 26 + this.scratchRight.z * (latOffset + 1.1),
+    );
+
+    // Recycle the two overhead streetlamp PointLights to the 2 lamps closest to player.s
+    if (this.lamps.length >= 2) {
+      let bestA = this.lamps[0];
+      let bestB = this.lamps[1];
+      let distA = Infinity;
+      let distB = Infinity;
+      for (let i = 0; i < this.lamps.length; i += 1) {
+        const l = this.lamps[i];
+        const d = Math.abs(l.s - (player.s + 6));
+        if (d < distA) {
+          distB = distA;
+          bestB = bestA;
+          distA = d;
+          bestA = l;
+        } else if (d < distB) {
+          distB = d;
+          bestB = l;
         }
       }
+      this.overheadLightA.position.set(bestA.x, bestA.y, bestA.z);
+      this.overheadLightB.position.set(bestB.x, bestB.y, bestB.z);
     }
-    this.firstFrame = false;
+  }
 
-    const rawSn = Math.max(0, Math.min(1, player.speed / 95));
-    this.speedNorm += (rawSn - this.speedNorm) * (1 - Math.exp(-dt * 3));
+  // ── Track-Relative Damped Chase Camera (Zero Rigid Z-Lock!) ───────────────
+  private updateCamera(view: SceneViewState, dt: number, nowSec: number, snap: boolean): void {
+    const player = this.cars[0];
+    if (!player) return;
 
-    const targetBank = THREE.MathUtils.clamp(-player.curvature * player.speed * 0.028, -0.16, 0.16);
-    this.bank += (targetBank - this.bank) * (1 - Math.exp(-dt * 3.2));
+    const speed01 = clamp(player.v / 85, 0, 1.3);
+
+    // Longitudinal acceleration spring: car pulls forward slightly under hard throttle!
+    const targetLag =
+      this.cameraMode === "hood"
+        ? 0
+        : clamp(player.accel * 0.036 + player.squatKick * 0.42 - player.brakeAmount * 0.55, -0.75, 1.35);
+    this.camLag = snap ? targetLag : lerp(this.camLag, targetLag, 1 - Math.exp(-dt * 4.8));
+
+    // Lateral corner swing-out so you see the car's three-quarter profile & turning wheels
+    const targetLatTrail =
+      this.cameraMode === "hood" ? 0 : clamp(-player.curvature * player.v * 14.5 - player.laneVel * 0.24, -1.35, 1.35);
+    this.camLatTrail = snap ? targetLatTrail : lerp(this.camLatTrail, targetLatTrail, 1 - Math.exp(-dt * 4.2));
+
+    let backDist = 6.9;
+    let camHeight = 2.25;
+    let lookAhead = 22;
+    let lookHeight = 1.05;
+    let baseFov = 54;
+    let fovBoost = 13;
+
+    if (this.cameraMode === "close") {
+      backDist = 5.15;
+      camHeight = 1.72;
+      lookAhead = 24;
+      lookHeight = 0.92;
+      baseFov = 58;
+      fovBoost = 14;
+    } else if (this.cameraMode === "far") {
+      backDist = 9.4;
+      camHeight = 3.25;
+      lookAhead = 28;
+      lookHeight = 1.15;
+      baseFov = 52;
+      fovBoost = 11;
+    } else if (this.cameraMode === "hood") {
+      backDist = -0.35;
+      camHeight = 1.14;
+      lookAhead = 34;
+      lookHeight = 0.95;
+      baseFov = 62;
+      fovBoost = 12;
+    }
+
+    if (view.phase === "countdown" && this.cameraMode !== "hood") {
+      // Dramatic low hero framing on the launch grid
+      backDist += 0.65;
+      camHeight -= 0.16;
+    }
+
+    const totalBack = backDist + this.camLag;
+    const camSample = sampleTrackInto(this.table, player.s - totalBack, this.scratchCamSample);
+    const camLat = player.lane + this.camLatTrail;
+
+    // Subtle high-speed pavement rumble (disabled if reducedMotion)
+    const shakeScale = this.reducedMotion || view.phase === "countdown" ? 0 : speed01 * speed01 * 0.022;
+    const shakeX = Math.sin(nowSec * 41.3) * shakeScale;
+    const shakeY = Math.cos(nowSec * 53.7) * shakeScale * 0.7;
+
+    if (this.cameraMode === "hood") {
+      const sinH = Math.sin(player.heading);
+      const cosH = Math.cos(player.heading);
+      this.scratchTargetPos.set(
+        player.worldPos.x + sinH * 0.35 + shakeX * 0.4,
+        player.worldPos.y + camHeight + player.heave * 0.8 + shakeY * 0.4,
+        player.worldPos.z - cosH * 0.35,
+      );
+    } else {
+      this.scratchTargetPos.set(
+        camSample.x + camSample.rx * camLat + shakeX,
+        camSample.y + camSample.ry * camLat + camHeight + shakeY,
+        camSample.z + camSample.rz * camLat,
+      );
+    }
+
+    // Look target smoothly leads down the highway ahead of the car
+    const lookSample = sampleTrackInto(this.table, player.s + lookAhead, this.scratchSample);
+    const lookLat = lerp(player.lane, player.lane * 0.65, 0.35);
+    this.scratchLookPos.set(
+      lookSample.x + lookSample.rx * lookLat,
+      lookSample.y + lookSample.ry * lookLat + lookHeight,
+      lookSample.z + lookSample.rz * lookLat,
+    );
+
+    if (!this.camReady || snap || this.instantFollow || this.cameraMode === "hood") {
+      this.camPos.copy(this.scratchTargetPos);
+      this.camLook.copy(this.scratchLookPos);
+      this.camReady = true;
+    } else {
+      // Full 3D frame-rate-independent damping on X, Y, AND Z!
+      const posAlpha = 1 - Math.exp(-dt * 11.5);
+      const lookAlpha = 1 - Math.exp(-dt * 14.0);
+      this.camPos.lerp(this.scratchTargetPos, posAlpha);
+      this.camLook.lerp(this.scratchLookPos, lookAlpha);
+    }
 
     this.camera.position.copy(this.camPos);
-    let shakeX = 0;
-    let shakeY = 0;
-    if (!this.reducedMotion && view.phase === "racing" && !view.playerFinished && this.cameraMode !== "hood") {
-      const amp = this.speedNorm * this.speedNorm * 0.05 + this.speedNorm * 0.007;
-      shakeX = amp * (Math.sin(nowSec * 51.3 + 1.3) + Math.sin(nowSec * 29.7 + 0.4) * 0.6);
-      shakeY = amp * (Math.sin(nowSec * 46.1 + 2.1) + Math.sin(nowSec * 26.3 + 1.1) * 0.6);
-    }
-    this.camera.position.x += shakeX;
-    this.camera.position.y += shakeY;
     this.camera.lookAt(this.camLook);
-    this.camera.rotateZ(this.bank * (this.cameraMode === "hood" ? 0.5 : 1));
 
-    this.sun.position.set(this.camera.position.x - 16, 36, this.camera.position.z + 14);
-    this.sun.target.position.set(px, 0, pz);
-    this.sun.target.updateMatrixWorld();
-    this.chaseLight.position.set(this.camera.position.x, this.camera.position.y + 4.5, this.camera.position.z + 2.5);
-    this.chaseLight.target.position.set(px, 0.6, pz - 6);
-    this.chaseLight.target.updateMatrixWorld();
+    // Subtle horizon roll into sweeping corners
+    const targetRoll = this.reducedMotion ? 0 : clamp(-player.curvature * player.v * 0.36, -0.032, 0.032);
+    this.camRoll = snap ? targetRoll : lerp(this.camRoll, targetRoll, 1 - Math.exp(-dt * 6));
+    this.camera.rotation.z += this.camRoll;
+
+    // Smooth speed-responsive FOV widening
+    const targetFov = baseFov + clamp(speed01, 0, 1.15) * fovBoost;
+    this.currentFov = snap ? targetFov : lerp(this.currentFov, targetFov, 1 - Math.exp(-dt * 5.2));
+    if (Math.abs(this.camera.fov - this.currentFov) > 0.05) {
+      this.camera.fov = this.currentFov;
+      this.camera.updateProjectionMatrix();
+    }
   }
 
-  private updateWorld(): void {
-    this.skyGroup.position.set(this.camera.position.x, 0, this.camera.position.z);
-    if (this.rain) this.rain.position.set(this.camera.position.x, 0, this.camera.position.z);
+  // ── Main Frame & Loop Scheduling ──────────────────────────────────────────
+  private stepFrame(dt: number, snap = false): void {
+    this.elapsed += dt;
+    const view = this.getViewState();
+    this.updateCars(view, dt, this.elapsed, snap);
+    this.updateDynamicLights();
+    this.updateCamera(view, dt, this.elapsed, snap);
+
+    if (!this.contextLost) {
+      if (this.composer && !this.isSoftwareGl) {
+        this.composer.render();
+      } else {
+        this.renderer.render(this.scene, this.camera);
+      }
+    }
   }
 
-  private updateQuality(dt: number): void {
-    if (dt <= 0 || dt > 0.12) return;
-    this.frameAccum += dt;
-    this.frameCount += 1;
-    if (this.frameCount < 90) return;
-    const avg = this.frameAccum / this.frameCount;
-    this.frameAccum = 0;
-    this.frameCount = 0;
-    if (avg > 0.026 && this.currentRatio > 0.85) {
-      this.currentRatio = Math.max(0.8, this.currentRatio - 0.22);
-      this.resize();
-      return;
+  private scheduleNext(): void {
+    if (this.disposed) return;
+    if (this.isSoftwareGl) {
+      this.rafId = requestAnimationFrame(() => {
+        this.timerId = window.setTimeout(() => this.tick(), 0);
+      });
+    } else {
+      this.rafId = requestAnimationFrame(() => this.tick());
     }
-    if (avg > 0.032 && this.bloomOn) {
-      this.bloomOn = false;
-      return;
+  }
+
+  private tick(): void {
+    if (this.disposed) return;
+    const now = performance.now();
+    const dt = clamp((now - this.lastTime) / 1000, 0.001, 0.05);
+    this.lastTime = now;
+    this.stepFrame(dt, false);
+    this.scheduleNext();
+  }
+
+  // ── Public API ────────────────────────────────────────────────────────────
+  public setCameraMode(mode: CameraMode): void {
+    this.cameraMode = mode;
+  }
+
+  public setInstantFollow(on: boolean): void {
+    this.instantFollow = on;
+  }
+
+  public renderOnce(): void {
+    if (this.disposed) return;
+    this.stepFrame(0.016, true);
+  }
+
+  public resize(): void {
+    if (this.disposed) return;
+    const parent = this.canvas.parentElement;
+    const w = Math.max(1, parent?.clientWidth ?? window.innerWidth);
+    const h = Math.max(1, parent?.clientHeight ?? window.innerHeight);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h, false);
+    if (this.composer) {
+      this.composer.setSize(w, h);
     }
-    if (avg > 0.04 && this.shadowsOn) {
-      this.shadowsOn = false;
-      this.renderer.shadowMap.enabled = false;
-      this.sun.castShadow = false;
-      return;
+    if (this.bloomPass) {
+      this.bloomPass.resolution.set(w / 2, h / 2);
     }
-    if (avg > 0.05 && this.fxaaOn) {
-      this.fxaaOn = false;
-      if (this.fxaa) this.fxaa.enabled = false;
-    }
+  }
+
+  public debugInfo(): unknown {
+    const p = this.cars[0];
+    const spec = p ? getCar(p.seed.carId) : null;
+    return {
+      softwareGl: this.isSoftwareGl,
+      cameraMode: this.cameraMode,
+      fov: Math.round(this.currentFov * 10) / 10,
+      playerCar: spec?.name ?? null,
+      playerS: p ? Math.round(p.s * 10) / 10 : 0,
+      playerSpeed: p ? Math.round(p.v * 10) / 10 : 0,
+      playerAccel: p ? Math.round(p.accel * 10) / 10 : 0,
+      drawCalls: this.renderer.info.render.calls,
+      triangles: this.renderer.info.render.triangles,
+    };
+  }
+
+  public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    cancelAnimationFrame(this.rafId);
+    window.clearTimeout(this.timerId);
+    this.resizeObserver?.disconnect();
+    this.canvas.removeEventListener("webglcontextlost", this.onContextLostBound, false);
+    this.canvas.removeEventListener("webglcontextrestored", this.onContextRestoredBound, false);
+
+    this.cars.forEach((c) => c.model.dispose());
+    this.cars = [];
+    this.carAssets.dispose();
+    this.envTarget?.dispose();
+    this.composer?.dispose();
+    this.disposables.forEach((d) => d.dispose());
+    this.disposables = [];
+    this.renderer.dispose();
   }
 }

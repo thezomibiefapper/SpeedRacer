@@ -293,6 +293,10 @@ export type ScenePhase = "countdown" | "racing" | "finished";
 export type SceneViewState = {
   phase: ScenePhase;
   playerFinished: boolean;
+  /** Real-time driving telemetry so the 3D chassis responds to throttle and typo braking. */
+  playerWpm?: number;
+  playerKeyAt?: number;
+  playerTypoAt?: number;
   /** One entry per grid slot, in renderer (seats) order. */
   targets: { progress: number; finished: boolean }[];
 };
