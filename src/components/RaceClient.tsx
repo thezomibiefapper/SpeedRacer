@@ -43,6 +43,7 @@ import {
 } from "@/lib/client-store";
 import { pickText } from "@/lib/texts";
 import { getRaceAudio } from "@/game/audio";
+import { BIOMES, pickRandomBiome, type BiomeId } from "@/game/biomes";
 import type { CameraMode } from "@/game/race-renderer";
 import { CAMERA_LABELS } from "@/game/camera-labels";
 import Logo from "./Logo";
@@ -117,6 +118,7 @@ type RaceClientProps = {
   mode: "solo" | "multiplayer";
   text: string;
   tier: Tier;
+  biome?: BiomeId;
   difficulty?: DifficultyId;
   seats: RaceSeatSeed[];
   goAtLocal: number | null;
@@ -316,6 +318,7 @@ export default function RaceClient({
   seats: seatSeeds,
   difficulty,
   tier,
+  biome,
   goAtLocal,
   room,
   roomCode,
@@ -372,6 +375,8 @@ export default function RaceClient({
   const [blockedChar, setBlockedChar] = useState<string | null>(null);
   const [sfxOn, setSfxOn] = useState(true);
   const [musicOn, setMusicOn] = useState(true);
+  const [trackName, setTrackName] = useState("RIO DRIFT");
+  const [fallbackBiome, setFallbackBiome] = useState<BiomeId>("neon_city");
   const [focusMode, setFocusMode] = useState(false);
   const [isFull, setIsFull] = useState(false);
   const [cameraMode, setCameraMode] = useState<CameraMode>("chase");
@@ -379,6 +384,7 @@ export default function RaceClient({
   const [newlyUnlockedCars, setNewlyUnlockedCars] = useState<CarId[]>([]);
   const [updatedNearbyAvg, setUpdatedNearbyAvg] = useState<number | null>(null);
   const [hud, setHud] = useState<HudSnapshot>(() => buildHud({ now: 0, seats: boot.seats, goAt: null, dnfAt: null, total, showResults: false }));
+  const activeBiome: BiomeId = biome ?? fallbackBiome;
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const textBoxRef = useRef<HTMLDivElement | null>(null);
@@ -566,13 +572,16 @@ export default function RaceClient({
   useEffect(() => {
     const frame = window.requestAnimationFrame(() => {
       const a = audio();
+      if (!captureMode) a.rotateTrackForNewRace();
       setSfxOn(a.sfxEnabled);
       setMusicOn(a.musicEnabled);
+      setTrackName(a.currentTrackName);
+      if (!biome && !captureMode) setFallbackBiome(pickRandomBiome());
       setFocusMode(readFlag("sr:focus", false));
       setCameraMode((readFlag("sr:camera", false) ? "close" : "chase") as CameraMode);
     });
     return () => window.cancelAnimationFrame(frame);
-  }, []);
+  }, [biome, captureMode]);
 
   // ── audio plumbing ────────────────────────────────────────────────────────
   useEffect(() => {
@@ -581,6 +590,7 @@ export default function RaceClient({
       a.unlock();
       a.startEngine();
       if (musicOnRef.current) a.startMusic();
+      setTrackName(a.currentTrackName);
     };
     // Start immediately if browser carried user activation from homepage navigation
     arm();
@@ -606,6 +616,18 @@ export default function RaceClient({
     const next = !a.musicEnabled;
     a.setMusic(next);
     setMusicOn(next);
+    setTrackName(a.currentTrackName);
+  }, []);
+
+  const skipTrack = useCallback(() => {
+    const a = audio();
+    a.unlock();
+    const nextName = a.nextTrack();
+    setTrackName(nextName);
+    if (!a.musicEnabled) {
+      a.setMusic(true);
+      setMusicOn(true);
+    }
   }, []);
 
   // ── merge multiplayer snapshots ───────────────────────────────────────────
@@ -870,6 +892,7 @@ export default function RaceClient({
       const k = event.key.toLowerCase();
       if (k === "m") toggleMusic();
       else if (k === "n") toggleSfx();
+      else if (k === "t") skipTrack();
       else if (k === "c") cycleCamera();
       else if (k === "f") void toggleFull();
       else if (event.key === "\\") {
@@ -881,7 +904,7 @@ export default function RaceClient({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [cycleCamera, toggleFull, toggleMusic, toggleSfx]);
+  }, [cycleCamera, skipTrack, toggleFull, toggleMusic, toggleSfx]);
 
   const focusInput = useCallback(() => {
     const me = seatsRef.current[0];
@@ -1035,14 +1058,19 @@ export default function RaceClient({
   const accentFor = (carId: CarId, colorIndex: number) => getCarColor(carId, colorIndex).accent;
   const speedKmh = Math.round(Math.min(336, hud.playerWpm * ((METERS_PER_CHAR * 5 * 3.6) / 60)));
   const gear = Math.max(1, Math.min(6, Math.floor(hud.playerWpm / 17) + 1));
-  const modeLabel = mode === "solo" ? `VS COMPUTER · ${(difficulty ?? "pro").toUpperCase()}` : `PRIVATE GRID${roomCode ? ` · ${roomCode}` : ""}`;
+  const biomeLabel = BIOMES[activeBiome].label;
+  const lengthLabel = tier === "rookie" ? "Short" : tier === "street" ? "Medium" : "Long";
+  const modeLabel =
+    mode === "solo"
+      ? `${biomeLabel} · ${lengthLabel}`
+      : `${biomeLabel}${roomCode ? ` · ${roomCode}` : ""}`;
   const dnfSeconds = hud.dnfInMs !== null ? Math.ceil(hud.dnfInMs / 1000) : null;
   const dnfUrgent = dnfSeconds !== null && dnfSeconds <= 10;
-  const statusLine = hud.phase === "finished" ? "Race over" : canType ? (focused ? "Type to drive" : "Click here to focus") : "Hold your line";
+  const statusLine = hud.phase === "finished" ? "Race finished" : canType ? (focused ? "Typing active" : "Click to focus") : "Get ready";
 
   return (
     <div
-      className="relative flex h-dvh w-full select-none flex-col overflow-hidden bg-[#05060b] text-white"
+      className="relative flex h-dvh w-full select-none flex-col overflow-hidden bg-[#06070c] text-white"
       onPointerDown={(event) => {
         const target = event.target as HTMLElement | null;
         if (target?.closest("button, a, input")) return;
@@ -1057,6 +1085,7 @@ export default function RaceClient({
         getViewState={getViewState}
         raceDistance={total * METERS_PER_CHAR}
         cameraMode={cameraMode}
+        biome={activeBiome}
         instantFollow={captureMode}
         onRenderer={(handle) => {
           rendererRef.current = handle;
@@ -1064,7 +1093,7 @@ export default function RaceClient({
         onReady={() => setSceneReady(true)}
       />
 
-      <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,rgba(4,5,11,0.78)_0%,rgba(4,5,11,0.14)_16%,rgba(4,5,11,0)_42%,rgba(4,5,11,0.06)_76%,rgba(4,5,11,0.58)_100%)]" />
+      <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,rgba(6,7,12,0.7)_0%,rgba(6,7,12,0.1)_18%,rgba(6,7,12,0)_44%,rgba(6,7,12,0.08)_76%,rgba(6,7,12,0.58)_100%)]" />
       <div className="boost-edge" data-active={boosting} />
       {flashError > 0 ? (
         <div key={flashError} className="pointer-events-none absolute inset-0 animate-fade bg-[radial-gradient(ellipse_at_center,transparent_45%,rgba(255,40,70,0.3)_100%)]" />
@@ -1072,9 +1101,9 @@ export default function RaceClient({
 
       <div className="pointer-events-none relative z-10 flex min-h-0 flex-1 flex-col gap-1.5 p-2.5 sm:p-4">
         <header className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <div className="pointer-events-auto flex items-center gap-2.5">
+          <div className="pointer-events-auto flex items-center gap-3">
             <Logo size="sm" />
-            <span className="hidden rounded-full border border-white/15 bg-black/40 px-2.5 py-1 text-[9px] font-semibold uppercase tracking-[0.18em] text-white/65 backdrop-blur lg:inline-block">
+            <span className="hidden text-xs font-medium text-white/70 drop-shadow-[0_1px_6px_rgba(0,0,0,0.9)] lg:inline-block">
               {modeLabel}
             </span>
           </div>
@@ -1085,21 +1114,28 @@ export default function RaceClient({
 
           <div className="pointer-events-auto relative order-2 ml-auto flex items-center gap-1.5 sm:gap-2 md:order-3">
             <div className="hidden text-right lg:block">
-              <p className="text-[9px] font-semibold uppercase tracking-[0.22em] text-white/45">Position</p>
-              <p className="font-brand text-2xl font-bold leading-none text-white">
+              <p className="text-[10px] font-medium text-white/55">Pos</p>
+              <p className="font-mono text-xl font-bold leading-none text-white tabular-nums">
                 {hud.playerPlace}
-                <span className="ml-0.5 text-sm text-white/45">/{hud.standings.length}</span>
+                <span className="ml-0.5 text-xs text-white/45">/{hud.standings.length}</span>
               </p>
             </div>
-            <div className="rounded-xl border border-white/10 bg-black/50 px-3 py-1.5 text-right backdrop-blur-md">
-              <p className="text-[9px] font-semibold uppercase tracking-[0.22em] text-white/45">Time</p>
-              <p className="font-brand text-2xl font-bold leading-none tabular-nums text-ice sm:text-3xl">{formatRaceTime(hud.elapsedMs)}</p>
+            <div className="rounded-xl border border-white/12 bg-black/55 px-3 py-1.5 text-right backdrop-blur-md">
+              <p className="text-[10px] font-medium text-white/55">Time</p>
+              <p className="font-mono text-xl font-bold leading-none tabular-nums text-ice sm:text-2xl">{formatRaceTime(hud.elapsedMs)}</p>
             </div>
             <IconToggle label={`Camera: ${CAMERA_LABELS[cameraMode]} (C)`} active onClick={cycleCamera} wide>
-              <span className="text-[10px] font-bold uppercase tracking-[0.14em]">{CAMERA_LABELS[cameraMode]}</span>
+              <span className="text-[11px] font-semibold">{CAMERA_LABELS[cameraMode]}</span>
             </IconToggle>
             <IconToggle
-              label={musicOn ? "Mute Phonk Music (M)" : "Unmute Phonk Music (M)"}
+              label={`Next track (${trackName}) (T)`}
+              active={false}
+              onClick={skipTrack}
+            >
+              <SkipTrackIcon />
+            </IconToggle>
+            <IconToggle
+              label={musicOn ? `Mute music (${trackName}) (M)` : `Play music (${trackName}) (M)`}
               active={musicOn}
               onClick={toggleMusic}
             >
@@ -1115,10 +1151,10 @@ export default function RaceClient({
             <button
               type="button"
               onClick={() => callbacksRef.current.onLeave()}
-              className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/10 bg-black/50 text-white/70 backdrop-blur-md transition hover:border-heat/60 hover:text-white sm:h-10 sm:w-auto sm:px-3.5"
+              className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/12 bg-black/55 text-white/75 backdrop-blur-md transition hover:border-heat/60 hover:text-white sm:h-10 sm:w-auto sm:px-3.5"
               aria-label="Leave race"
             >
-              <span className="hidden text-[10px] font-bold uppercase tracking-[0.2em] sm:inline">Exit</span>
+              <span className="hidden text-xs font-semibold sm:inline">Exit</span>
               <svg viewBox="0 0 24 24" className="h-4 w-4 sm:ml-1.5" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
                 <path d="M6 6l12 12M18 6L6 18" strokeLinecap="round" />
               </svg>
@@ -1127,28 +1163,42 @@ export default function RaceClient({
             {settingsOpen ? (
               <div
                 onClick={(e) => e.stopPropagation()}
-                className="panel-solid animate-pop absolute right-0 top-12 z-40 w-72 rounded-2xl border border-white/12 p-4 shadow-[0_24px_70px_-16px_rgba(0,0,0,0.92)]"
+                className="panel-solid animate-pop absolute right-0 top-12 z-40 w-72 rounded-2xl border border-white/14 p-4 shadow-[0_24px_70px_-16px_rgba(0,0,0,0.92)]"
               >
                 <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
-                  <p className="font-brand text-sm font-bold uppercase tracking-[0.14em] text-white">Settings</p>
+                  <p className="font-display text-sm font-semibold text-white">Race Settings</p>
                   <button
                     type="button"
                     onClick={() => {
                       setSettingsOpen(false);
                       focusInput();
                     }}
-                    className="text-[10px] font-semibold uppercase tracking-[0.16em] text-white/50 hover:text-white"
+                    className="text-xs font-medium text-white/55 hover:text-white"
                   >
                     Close
                   </button>
                 </div>
 
-                {/* Audio & Display toggles */}
-                <div className="mt-3 grid grid-cols-3 gap-1.5">
+                {/* Active Track & Audio controls */}
+                <div className="mt-3 flex items-center justify-between rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2">
+                  <div className="min-w-0">
+                    <p className="text-[10px] font-medium text-white/45">Now playing</p>
+                    <p className="truncate text-xs font-semibold text-white">{trackName}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={skipTrack}
+                    className="rounded-lg border border-white/12 bg-white/[0.06] px-2.5 py-1 text-[11px] font-medium text-white/85 transition hover:border-ice/50 hover:text-white"
+                  >
+                    Next
+                  </button>
+                </div>
+
+                <div className="mt-2.5 grid grid-cols-3 gap-1.5">
                   <button
                     type="button"
                     onClick={toggleSfx}
-                    className={`flex flex-col items-center gap-1 rounded-xl border px-2 py-2 text-[9px] font-bold uppercase tracking-[0.12em] transition ${
+                    className={`flex flex-col items-center gap-1 rounded-xl border px-2 py-2 text-[11px] font-semibold transition ${
                       sfxOn ? "border-heat/60 bg-heat/15 text-white" : "border-white/10 bg-black/40 text-white/45"
                     }`}
                   >
@@ -1158,17 +1208,17 @@ export default function RaceClient({
                   <button
                     type="button"
                     onClick={toggleMusic}
-                    className={`flex flex-col items-center gap-1 rounded-xl border px-2 py-2 text-[9px] font-bold uppercase tracking-[0.12em] transition ${
+                    className={`flex flex-col items-center gap-1 rounded-xl border px-2 py-2 text-[11px] font-semibold transition ${
                       musicOn ? "border-heat/60 bg-heat/15 text-white" : "border-white/10 bg-black/40 text-white/45"
                     }`}
                   >
-                    <Note />
+                    {musicOn ? <Note /> : <NoteMuted />}
                     <span>Music</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => void toggleFull()}
-                    className={`flex flex-col items-center gap-1 rounded-xl border px-2 py-2 text-[9px] font-bold uppercase tracking-[0.12em] transition ${
+                    className={`flex flex-col items-center gap-1 rounded-xl border px-2 py-2 text-[11px] font-semibold transition ${
                       isFull ? "border-ice/60 bg-ice/15 text-white" : "border-white/10 bg-black/40 text-white/45"
                     }`}
                   >
@@ -1304,49 +1354,48 @@ export default function RaceClient({
           </div>
         ) : null}
 
-        <div className="pointer-events-auto relative z-10 mx-auto w-full max-w-2xl">
+        <div className="pointer-events-auto relative z-10 mx-auto w-full max-w-3xl">
           <div
             onPointerDown={(event) => {
               if (event.pointerType === "mouse") event.preventDefault();
               audio().unlock();
               audio().startEngine();
+              if (musicOnRef.current) audio().startMusic();
               focusInput();
             }}
-            className={`panel relative overflow-hidden rounded-2xl border px-3.5 pb-2.5 pt-2 transition-all duration-200 sm:px-5 sm:pb-3 ${
+            className={`relative overflow-hidden rounded-2xl border bg-[#060913]/95 px-4 pb-3.5 pt-2.5 shadow-[0_24px_64px_rgba(0,0,0,0.9)] backdrop-blur-xl transition-all duration-200 sm:px-6 sm:pb-4 sm:pt-3 ${
               canType
                 ? blockedChar
-                  ? "border-rose-500/80 bg-black/45 shadow-[0_0_44px_-14px_rgba(255,40,70,0.85)]"
+                  ? "border-rose-500/85 shadow-[0_0_44px_-12px_rgba(255,40,70,0.85)]"
                   : focused
-                    ? "border-heat/40 bg-black/40"
-                    : "border-ice/40 bg-black/40"
-                : "border-white/10 bg-black/40"
+                    ? "border-white/22"
+                    : "border-ice/50"
+                : "border-white/14"
             }`}
           >
-            <span className="pointer-events-none absolute left-0 top-0 h-5 w-5 rounded-tl-2xl border-l-2 border-t-2 border-heat/70" />
-            <span className="pointer-events-none absolute bottom-0 right-0 h-5 w-5 rounded-br-2xl border-b-2 border-r-2 border-ice/60" />
-
-            <div className="mb-1 flex items-center justify-between gap-3">
-              <span className="flex items-center gap-2 text-[9px] font-semibold uppercase tracking-[0.2em] text-white/50">
-                <span className={`h-1.5 w-1.5 rounded-full ${canType ? (focused ? "bg-heat pulse-dot" : "bg-ice") : "bg-white/25"}`} />
-                {statusLine}
-                {blockedChar ? <span className="ml-1 text-rose-400">blocked {blockedChar}</span> : null}
+            <div className="mb-2 flex items-center justify-between gap-3">
+              <span className="flex items-center gap-2 text-xs font-medium text-white/70">
+                <span className={`h-2 w-2 rounded-full ${canType ? (focused ? "bg-[#34f5c5]" : "bg-ice") : "bg-white/30"}`} />
+                <span>{statusLine}</span>
+                {blockedChar ? (
+                  <span className="ml-1 font-semibold text-rose-400">Wrong key ({blockedChar})</span>
+                ) : null}
               </span>
-              <span className="flex items-center gap-2.5 text-[9px] font-semibold uppercase tracking-[0.14em] text-white/50">
+              <span className="flex items-center gap-3 font-mono text-xs font-medium text-white/70 tabular-nums">
                 <span className="lg:hidden">{speedKmh} km/h</span>
                 <span>
-                  <span className="font-brand text-[13px] text-white">{hud.playerWpm}</span> wpm
+                  <strong className="text-sm font-bold text-white">{hud.playerWpm}</strong> WPM
                 </span>
                 <span>
-                  <span className="font-brand text-[13px] text-white">{hud.playerAccuracy}%</span> acc
+                  <strong className="text-sm font-bold text-white">{hud.playerAccuracy}%</strong> ACC
                 </span>
-                <span className="hidden rounded-full border border-rose-400/35 px-2 py-0.5 text-[8px] tracking-[0.16em] text-rose-300/80 sm:inline">locked</span>
               </span>
             </div>
 
             <div
               ref={textBoxRef}
-              className="hud-scroll relative overflow-hidden pr-1 text-[1rem] font-medium leading-[1.55] text-white [mask-image:linear-gradient(180deg,transparent_0%,#000_14%,#000_86%,transparent_100%)] sm:text-[1.16rem]"
-              style={{ maxHeight: focusMode ? "2.9em" : "4.6em" }}
+              className="hud-scroll font-typing relative overflow-hidden pr-1 text-[1.14rem] font-semibold leading-[1.72] tracking-[0.01em] text-slate-100 sm:text-[1.32rem]"
+              style={{ maxHeight: focusMode ? "3.55em" : "5.35em" }}
               aria-hidden="true"
             >
               {tokens.map((tok, ti) => (
@@ -1360,19 +1409,21 @@ export default function RaceClient({
                     {Array.from(tok.text).map((ch, k) => {
                       const idx = tok.start + k;
                       const wrong = idx >= matched && idx < typed.length;
-                      const isNext = idx === typed.length;
+                      const isNext = idx === typed.length && canType;
                       return (
                         <span key={idx}>
                           {caretPos === idx ? <span className="caret" aria-hidden="true" /> : null}
                           <span
                             className={
                               idx < matched
-                                ? "text-white"
+                                ? "text-[#34f5c5]"
                                 : wrong
-                                  ? "rounded-[2px] bg-rose-500/25 text-rose-300"
+                                  ? "rounded-[4px] bg-rose-500/45 px-[1px] text-rose-100 ring-1 ring-rose-400"
                                   : isNext && blockedChar
-                                    ? "text-rose-300"
-                                    : "text-white/30"
+                                    ? "rounded-[4px] bg-rose-500/45 px-[1px] text-rose-100 ring-1 ring-rose-400"
+                                    : isNext
+                                      ? "rounded-[4px] bg-[#ff2e5b]/35 px-[1px] text-white ring-1 ring-[#ff2e5b]/80"
+                                      : "text-slate-100/92"
                             }
                           >
                             {ch}
@@ -1383,15 +1434,25 @@ export default function RaceClient({
                     {caretPos === tok.end ? <span className="caret" aria-hidden="true" /> : null}
                   </span>
                   {tok.spaceIndex !== null ? (
-                    <span className={tok.spaceIndex >= matched && tok.spaceIndex < typed.length ? "rounded-sm bg-rose-500/40" : undefined}> </span>
+                    <span
+                      className={
+                        tok.spaceIndex >= matched && tok.spaceIndex < typed.length
+                          ? "rounded-sm bg-rose-500/50"
+                          : tok.spaceIndex === typed.length && canType
+                            ? "rounded-[3px] bg-[#ff2e5b]/35 ring-1 ring-[#ff2e5b]/80"
+                            : undefined
+                      }
+                    >
+                      {" "}
+                    </span>
                   ) : null}
                 </span>
               ))}
             </div>
 
-            <div className="mt-1.5 h-[3px] w-full overflow-hidden rounded-full bg-white/8">
+            <div className="mt-2.5 h-1 w-full overflow-hidden rounded-full bg-white/10">
               <div
-                className="h-full rounded-full bg-gradient-to-r from-heat via-ember to-gold transition-[width] duration-150 ease-out"
+                className="h-full rounded-full bg-gradient-to-r from-[#ff2e5b] via-[#ff6b2b] to-[#22d3ee] transition-[width] duration-150 ease-out"
                 style={{ width: `${Math.max(0, Math.min(100, (matched / Math.max(1, total)) * 100))}%` }}
               />
             </div>
@@ -1418,8 +1479,8 @@ export default function RaceClient({
               style={{ fontSize: "16px" }}
             />
           </div>
-          <p className="mt-1 hidden text-center text-[9px] font-semibold uppercase tracking-[0.2em] text-white/30 sm:block">
-            A wrong key is rejected and the car stops. Delete it to move again. C camera, F full screen, M music, N sound.
+          <p className="mt-1.5 hidden text-center text-[11px] font-medium text-white/45 sm:block">
+            C camera · F fullscreen · M music · T next track · N sound
           </p>
         </div>
       </div>
@@ -1538,6 +1599,15 @@ function NoteMuted() {
       <circle cx="6.5" cy="18" r="2.5" />
       <path d="M14.3 15.1a2.5 2.5 0 003.9 2.7" />
       <path d="M3 3l18 18" />
+    </svg>
+  );
+}
+
+function SkipTrackIcon() {
+  return (
+    <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <polygon points="5 5 15 12 5 19 5 5" />
+      <line x1="19" y1="5" x2="19" y2="19" />
     </svg>
   );
 }
@@ -1682,36 +1752,36 @@ function ResultsPanel({
   const place = hud.playerPlace;
   const dnf = hud.playerDnf;
   const title = dnf
-    ? "You missed the flag"
+    ? "Time expired"
     : place === 1
-      ? "You own the night"
+      ? "First place."
       : place === 2
-        ? "Second by a nose"
+        ? "Close second."
         : place === 3
-          ? "On the podium"
-          : "Outrun tonight";
+          ? "Third place."
+          : "Race finished.";
   const canRematch = isHost && roomPhase === "finished" && !rematchPending;
 
   return (
     <div className="absolute inset-0 z-40 flex items-center justify-center overflow-y-auto bg-[#04050b]/85 p-3 backdrop-blur-md sm:p-6">
-      <div className="panel-solid animate-pop my-auto w-full max-w-2xl rounded-3xl p-5 shadow-[0_40px_120px_-20px_rgba(255,45,122,0.35)] sm:p-8">
+      <div className="panel-solid animate-pop my-auto w-full max-w-2xl rounded-3xl p-5 shadow-[0_40px_120px_-20px_rgba(255,46,91,0.32)] sm:p-8">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <p className="kicker text-heat">
-              {dnf ? "Failed to finish" : "Race complete"} · {tier} tier
+              {dnf ? "Did not finish" : "Race complete"} · {tier === "rookie" ? "Short" : tier === "street" ? "Medium" : "Long"}
             </p>
-            <h2 className="mt-1.5 font-brand text-4xl font-bold uppercase leading-[0.92] tracking-[-0.01em] text-white sm:text-5xl">{title}</h2>
-            <p className="mt-2 max-w-md text-sm leading-relaxed text-white/55">
+            <h2 className="mt-1.5 font-display text-3xl font-bold leading-tight tracking-[-0.03em] text-white sm:text-4xl">{title}</h2>
+            <p className="mt-2 max-w-md text-sm leading-relaxed text-white/60">
               {dnf
-                ? "The stewards closed the grid before you got there. A blocked key costs more time than a clean restart, so clear mistakes fast."
+                ? "The timer ran out before you crossed the line. Jump into a fresh run."
                 : place === 1
-                  ? "Clean hands, full throttle. The crowd is still going."
-                  : "Reset your hands and go again. The gap is smaller than it looks."}
+                  ? "Clean typing from start to finish."
+                  : "Tight finish. Run it back and take the lead."}
             </p>
           </div>
           <div className={`rounded-2xl border px-4 py-3 text-center ${dnf ? "border-white/12 bg-white/[0.03]" : "border-heat/40 bg-heat/10"}`}>
-            <p className={`font-brand text-5xl font-bold leading-none ${dnf ? "text-white/50" : "text-heat text-glow-heat"}`}>{dnf ? "DNF" : place}</p>
-            <p className="mt-1 text-[9px] font-semibold uppercase tracking-[0.22em] text-white/60">
+            <p className={`font-display text-4xl font-bold leading-none ${dnf ? "text-white/50" : "text-heat"}`}>{dnf ? "DNF" : place}</p>
+            <p className="mt-1 text-[11px] font-medium text-white/60">
               {dnf ? "no finish" : `${ordinal(place)} of ${hud.standings.length}`}
             </p>
           </div>
@@ -1853,13 +1923,23 @@ export function SoloRace({
   const [run, setRun] = useState(0);
   const [paceMode, setPaceMode] = useState<SoloPaceMode>(adaptive ? "adaptive" : difficulty);
   const [rivals, setRivals] = useState<RivalCount>(rivalCount);
-  const [race, setRace] = useState({ text, id: textId, tier, difficulty, seats });
+  const [race, setRace] = useState<{
+    text: string;
+    id: string;
+    tier: Tier;
+    biome: BiomeId;
+    difficulty: DifficultyId;
+    seats: RaceSeatSeed[];
+  }>({ text, id: textId, tier, biome: "neon_city", difficulty, seats });
+  const biomeRef = useRef<BiomeId>("neon_city");
 
   const buildSoloRun = useCallback(
     (nextPace: SoloPaceMode, nextRivals: RivalCount, excludeId: string | null) => {
       const me = race.seats[0] ?? seats[0];
       if (!me) return;
       const nextText = pickText(undefined, excludeId);
+      const nextBiome = pickRandomBiome(biomeRef.current);
+      biomeRef.current = nextBiome;
       let nextDiff: DifficultyId;
       let targetWpm: number | null;
       if (nextPace === "adaptive") {
@@ -1876,6 +1956,7 @@ export function SoloRace({
         text: nextText.text,
         id: nextText.id,
         tier: nextText.tier,
+        biome: nextBiome,
         difficulty: nextDiff,
         seats: [
           me,
@@ -1895,8 +1976,7 @@ export function SoloRace({
     [race.seats, seats],
   );
 
-  // On initial mount, draw a guaranteed fresh non-repeating quote from the
-  // client's 100-quote shuffled Reverend Insanity deck & sync adaptive pace.
+  // On initial mount, draw a fresh non-repeating quote and random 3D world biome.
   useEffect(() => {
     const frame = window.requestAnimationFrame(() => {
       const urlParams = new URLSearchParams(window.location.search);
@@ -1938,6 +2018,7 @@ export function SoloRace({
       mode="solo"
       text={race.text}
       tier={race.tier}
+      biome={race.biome}
       difficulty={race.difficulty}
       seats={race.seats}
       goAtLocal={null}

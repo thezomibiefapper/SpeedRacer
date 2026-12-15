@@ -179,17 +179,15 @@ export default function Leaderboard({ allTime, weekly, rankers, stats, account, 
 function EmptyBoard({ onFirstRun, stats }: { onFirstRun: () => void; stats: SiteStats }) {
   return (
     <div className="panel mt-4 flex flex-col items-center gap-4 rounded-2xl px-6 py-14 text-center">
-      <span className="font-brand text-5xl font-bold leading-none text-white/15">P1</span>
-      <p className="max-w-md text-sm leading-relaxed text-white/65">
+      <span className="font-display text-4xl font-bold leading-none text-white/15">P1</span>
+      <p className="max-w-sm text-sm leading-relaxed text-white/60">
         {stats.totalRaces === 0
-          ? "Nobody has crossed the finish line yet. Take a run and claim the first spot on the board."
-          : "No runs recorded in this window yet. Complete a sprint to post your time."}
+          ? "No finishes yet. Start a race to take the first spot."
+          : "No runs logged here yet. Finish a race to post your speed."}
       </p>
-      <span className="neon-aura-heat">
-        <button type="button" onClick={onFirstRun} className="btn btn-heat">
-          Log First Run
-        </button>
-      </span>
+      <button type="button" onClick={onFirstRun} className="btn btn-heat">
+        Start a Race
+      </button>
     </div>
   );
 }

@@ -427,19 +427,17 @@ export default function MultiplayerClient({ code }: { code: string }) {
             <div className="pointer-events-none absolute -right-20 -top-24 h-64 w-64 rounded-full bg-[radial-gradient(circle,rgba(255,45,122,0.28),transparent_65%)]" />
             <div className="relative">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="kicker text-heat">Private grid · {room.tier} sprint</p>
-                <span className="inline-flex items-center gap-2 rounded-full border border-ice/30 bg-ice/8 px-3 py-1 text-[9px] font-semibold uppercase tracking-[0.22em] text-ice">
-                  <span className="h-1.5 w-1.5 rounded-full bg-ice" />
-                  Grid open
+                <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[#ff2e5b]">Private Lobby</p>
+                <span className="text-xs font-medium text-[#22d3ee]">
+                  Room {room.code}
                 </span>
               </div>
 
-              <h1 className="mt-3 font-brand text-[2.4rem] font-bold uppercase leading-[0.9] text-white sm:text-[3.4rem]">
-                Your grid <span className="text-heat text-glow-heat">is open</span>
+              <h1 className="mt-2 font-display text-3xl font-bold tracking-[-0.03em] text-white sm:text-4xl">
+                Lobby open
               </h1>
-              <p className="mt-3 max-w-xl text-sm leading-relaxed text-white/55">
-                Send the link to your friends. The moment the last seat is taken the lights count down{" "}
-                <span className="font-semibold text-white/85">three, two, one</span> on every screen at the same time.
+              <p className="mt-2.5 max-w-xl text-sm leading-relaxed text-white/60">
+                Share the link below. As soon as everyone joins, the countdown starts on every screen together.
               </p>
 
               <div className="mt-6">
@@ -563,18 +561,16 @@ export default function MultiplayerClient({ code }: { code: string }) {
             <div className="pointer-events-none absolute -right-24 -top-28 h-72 w-72 rounded-full bg-[radial-gradient(circle,rgba(34,229,255,0.22),transparent_65%)]" />
             <div className="relative">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="kicker text-ice">You have been invited</p>
-                <span className="rounded-full border border-white/12 bg-black/30 px-3 py-1 text-[9px] font-semibold uppercase tracking-[0.22em] text-white/50">
+                <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[#22d3ee]">Invite Link</p>
+                <span className="text-xs font-medium text-white/55">
                   Room {room.code}
                 </span>
               </div>
-              <h1 className="mt-3 font-brand text-[2.4rem] font-bold uppercase leading-[0.9] text-white sm:text-[3.4rem]">
-                Join the <span className="text-heat text-glow-heat">grid</span>
+              <h1 className="mt-2 font-display text-3xl font-bold tracking-[-0.03em] text-white sm:text-4xl">
+                Join the race
               </h1>
-              <p className="mt-3 max-w-xl text-sm leading-relaxed text-white/55">
-                <span className="font-semibold text-white/85">{hostName}</span> is holding a slot for you. Pick a car and
-                lock in. The countdown starts on its own, so{" "}
-                <span className="font-semibold text-white/85">nobody has to press start</span>.
+              <p className="mt-2.5 max-w-xl text-sm leading-relaxed text-white/60">
+                <span className="font-semibold text-white">{hostName}</span> invited you. Pick your car to lock in and start the countdown.
               </p>
 
               <div className="mt-6 grid gap-4 sm:grid-cols-2">
@@ -676,9 +672,8 @@ export default function MultiplayerClient({ code }: { code: string }) {
 // ── presentational pieces ───────────────────────────────────────────────────
 function Shell({ children }: { children: ReactNode }) {
   return (
-    <main className="relative min-h-dvh overflow-hidden bg-[#05060b] text-white">
-      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_18%_0%,rgba(255,45,122,0.22),transparent_55%),radial-gradient(ellipse_at_88%_12%,rgba(34,229,255,0.16),transparent_55%),linear-gradient(180deg,#070812_0%,#05060b_65%)]" />
-      <div className="diag-lines pointer-events-none absolute inset-0 opacity-40" />
+    <main className="relative min-h-dvh overflow-hidden bg-[#06070c] text-white">
+      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_18%_0%,rgba(255,46,91,0.16),transparent_55%),radial-gradient(ellipse_at_88%_12%,rgba(34,211,238,0.12),transparent_55%),linear-gradient(180deg,#080a12_0%,#06070c_65%)]" />
       <div className="relative z-10 mx-auto flex min-h-dvh w-full max-w-6xl flex-col px-4 py-4 sm:px-6 sm:py-6">
         {children}
       </div>
@@ -693,7 +688,7 @@ function TopBar({ label }: { label: string }) {
         <Link href="/" aria-label="SPEEDRACER home">
           <Logo size="md" />
         </Link>
-        <span className="hidden rounded-full border border-white/10 bg-black/30 px-3 py-1.5 text-[9px] font-semibold uppercase tracking-[0.22em] text-white/50 backdrop-blur sm:inline-block">
+        <span className="hidden text-xs font-medium text-white/55 sm:inline-block">
           {label}
         </span>
       </div>
@@ -704,20 +699,20 @@ function TopBar({ label }: { label: string }) {
 
 function StepsCard() {
   const steps = [
-    { n: "01", title: "Share the link", text: "One link, one private grid. Send it to a friend." },
-    { n: "02", title: "They lock in", text: "They pick a car and take the last open seat." },
-    { n: "03", title: "Lights out", text: "Three, two, one fires on every screen together." },
+    { n: "01", title: "Share the link", text: "Send the invite link to your friends." },
+    { n: "02", title: "Pick a car", text: "Everyone chooses a car and locks in." },
+    { n: "03", title: "Race live", text: "The countdown starts on all screens at once." },
   ];
   return (
     <div className="panel rounded-2xl p-5">
-      <p className="kicker text-heat">How the grid works</p>
+      <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[#ff2e5b]">How it works</p>
       <ol className="mt-4 space-y-4">
         {steps.map((step) => (
           <li key={step.n} className="flex gap-3">
-            <span className="font-brand text-2xl font-bold leading-none text-white/20">{step.n}</span>
+            <span className="font-mono text-sm font-bold leading-snug text-white/30">{step.n}</span>
             <span>
               <span className="block text-sm font-semibold text-white">{step.title}</span>
-              <span className="mt-0.5 block text-xs leading-relaxed text-white/45">{step.text}</span>
+              <span className="mt-0.5 block text-xs leading-relaxed text-white/55">{step.text}</span>
             </span>
           </li>
         ))}
@@ -729,7 +724,7 @@ function StepsCard() {
 function InfoRow({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex items-center justify-between gap-3">
-      <dt className="text-[10px] font-semibold uppercase tracking-[0.2em] text-white/40">{label}</dt>
+      <dt className="text-xs font-medium text-white/45">{label}</dt>
       <dd className="text-right text-xs font-semibold text-white/85">{value}</dd>
     </div>
   );
@@ -750,10 +745,10 @@ function CenterCard({
 }) {
   return (
     <div className="panel-solid animate-pop w-full max-w-lg rounded-3xl p-7 text-center sm:p-9">
-      <p className="kicker text-heat">{kicker}</p>
-      <h1 className="mt-3 font-brand text-4xl font-bold leading-[0.9] text-white sm:text-5xl">{title}</h1>
-      <p className="mx-auto mt-4 max-w-sm text-sm leading-relaxed text-white/55">{body}</p>
-      <button type="button" onClick={onAction} className="btn btn-heat mt-7 sm:px-8">
+      <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[#ff2e5b]">{kicker}</p>
+      <h1 className="mt-2 font-display text-3xl font-bold tracking-[-0.03em] text-white sm:text-4xl">{title}</h1>
+      <p className="mx-auto mt-3 max-w-sm text-sm leading-relaxed text-white/60">{body}</p>
+      <button type="button" onClick={onAction} className="btn btn-heat mt-7 sm:px-7">
         {actionLabel}
       </button>
     </div>

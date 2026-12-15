@@ -19,30 +19,124 @@ export type EngineState = {
 };
 
 const GEAR_COUNT = 6;
-const BPM = 134;
-const BEAT = 60 / BPM;
-const STEP = BEAT / 4;
 
-// Dark F# Phrygian Brazilian Phonk / Drift Phonk scale
-const PHONK_BASS_BARS = [46.25, 49.0, 41.2, 36.71]; // F#1, G1, E1, D1
-const COWBELL_NOTES = [
-  369.99, // 0: F#4
-  392.0,  // 1: G4
-  440.0,  // 2: A4
-  493.88, // 3: B4
-  554.37, // 4: C#5
-  587.33, // 5: D5
-  659.25, // 6: E5
-  739.99, // 7: F#5
-];
-// 32-step (2-bar) hypnotic Brazilian phonk cowbell riff (-1 = rest)
-const COWBELL_PATTERN_A = [
-  0, -1, 0, 1, -1, 0, 4, -1, 3, -1, 1, 0, -1, 4, 5, 4,
-  0, -1, 0, 1, -1, 0, 7, -1, 5, -1, 4, 3, -1, 1, 0, -1,
-];
-const COWBELL_PATTERN_B = [
-  4, -1, 5, 4, -1, 3, 1, -1, 0, -1, 1, 4, -1, 5, 7, 5,
-  4, -1, 3, 1, -1, 0, 4, -1, 3, -1, 1, 0, -1, 1, 0, -1,
+type TrackStyle = "brazilian_phonk" | "club_boom" | "drift_phonk" | "hyper_synth" | "baile_bass";
+
+type MusicTrack = {
+  id: string;
+  name: string;
+  bpm: number;
+  style: TrackStyle;
+  bassBars: [number, number, number, number];
+  leadScale: number[];
+  patternA: number[];
+  patternB: number[];
+  kickStepsA: number[];
+  kickStepsB: number[];
+  percSteps: number[];
+};
+
+const MUSIC_TRACKS: MusicTrack[] = [
+  {
+    id: "rio-drift",
+    name: "RIO DRIFT",
+    bpm: 134,
+    style: "brazilian_phonk",
+    // F# Phrygian
+    bassBars: [46.25, 49.0, 41.2, 36.71],
+    leadScale: [369.99, 392.0, 440.0, 493.88, 554.37, 587.33, 659.25, 739.99],
+    patternA: [
+      0, -1, 0, 1, -1, 0, 4, -1, 3, -1, 1, 0, -1, 4, 5, 4,
+      0, -1, 0, 1, -1, 0, 7, -1, 5, -1, 4, 3, -1, 1, 0, -1,
+    ],
+    patternB: [
+      4, -1, 5, 4, -1, 3, 1, -1, 0, -1, 1, 4, -1, 5, 7, 5,
+      4, -1, 3, 1, -1, 0, 4, -1, 3, -1, 1, 0, -1, 1, 0, -1,
+    ],
+    kickStepsA: [0, 4, 8, 12, 14],
+    kickStepsB: [0, 3, 6, 8, 12, 14],
+    percSteps: [3, 6, 11, 15],
+  },
+  {
+    id: "midnight-club",
+    name: "MIDNIGHT CLUB",
+    bpm: 128,
+    style: "club_boom",
+    // C Minor warehouse club boom-boom
+    bassBars: [32.7, 38.89, 43.65, 36.71],
+    leadScale: [261.63, 311.13, 349.23, 392.0, 466.16, 523.25, 622.25, 698.46],
+    patternA: [
+      0, -1, -1, 3, -1, -1, 5, -1, 4, -1, 3, -1, 0, -1, 1, -1,
+      0, -1, -1, 3, -1, 5, 6, -1, 5, -1, 3, -1, 4, -1, 3, -1,
+    ],
+    patternB: [
+      5, -1, 5, -1, 6, -1, 5, 3, -1, 4, -1, 3, 1, -1, 0, -1,
+      3, -1, 4, -1, 5, -1, 7, -1, 6, -1, 5, 3, 1, -1, 3, -1,
+    ],
+    kickStepsA: [0, 4, 8, 12],
+    kickStepsB: [0, 4, 8, 12, 15],
+    percSteps: [2, 6, 10, 14],
+  },
+  {
+    id: "favela-turbo",
+    name: "FAVELA TURBO",
+    bpm: 142,
+    style: "drift_phonk",
+    // D Phrygian aggressive turbo drift phonk
+    bassBars: [36.71, 38.89, 32.7, 43.65],
+    leadScale: [293.66, 311.13, 349.23, 392.0, 440.0, 466.16, 523.25, 587.33],
+    patternA: [
+      4, 4, -1, 5, 4, -1, 1, 0, -1, 4, 4, -1, 7, -1, 5, 4,
+      0, 1, -1, 4, -1, 5, 4, 1, 0, -1, 1, 0, 4, -1, 1, -1,
+    ],
+    patternB: [
+      7, -1, 5, 4, 5, -1, 4, 1, 0, -1, 4, 5, 7, -1, 5, -1,
+      4, -1, 1, 0, -1, 1, 4, 5, 4, -1, 1, 0, -1, 0, 1, -1,
+    ],
+    kickStepsA: [0, 3, 8, 11, 14],
+    kickStepsB: [0, 3, 6, 10, 12, 14],
+    percSteps: [2, 5, 9, 13],
+  },
+  {
+    id: "neon-hyperdrive",
+    name: "NEON HYPERDRIVE",
+    bpm: 136,
+    style: "hyper_synth",
+    // G Minor dark rave synth-phonk
+    bassBars: [49.0, 43.65, 38.89, 46.25],
+    leadScale: [392.0, 440.0, 466.16, 523.25, 587.33, 622.25, 698.46, 783.99],
+    patternA: [
+      0, 2, 4, -1, 5, 4, 2, -1, 0, 4, 7, -1, 5, 4, 2, 0,
+      2, 4, 5, -1, 7, 5, 4, -1, 2, 0, 4, -1, 2, 0, -1, -1,
+    ],
+    patternB: [
+      7, -1, 5, 4, 7, -1, 5, 2, 4, -1, 5, 4, 2, -1, 0, -1,
+      0, 2, 4, 5, 7, -1, 5, 4, 2, 4, 5, -1, 4, 2, 0, -1,
+    ],
+    kickStepsA: [0, 4, 8, 12],
+    kickStepsB: [0, 4, 6, 8, 12, 14],
+    percSteps: [3, 7, 11, 15],
+  },
+  {
+    id: "baile-nocturne",
+    name: "BAILE NOCTURNE",
+    bpm: 130,
+    style: "baile_bass",
+    // A Phrygian deep hypnotic Brazilian baile funk
+    bassBars: [55.0, 58.27, 49.0, 43.65],
+    leadScale: [440.0, 466.16, 523.25, 587.33, 659.25, 698.46, 783.99, 880.0],
+    patternA: [
+      0, -1, -1, 1, -1, -1, 0, -1, 4, -1, -1, 5, -1, 4, 1, -1,
+      0, -1, 1, -1, 4, -1, 5, -1, 4, -1, 1, -1, 0, -1, -1, -1,
+    ],
+    patternB: [
+      4, -1, 5, -1, 4, 1, 0, -1, 1, -1, 0, -1, 4, -1, 5, 7,
+      5, -1, 4, -1, 1, -1, 0, -1, 4, -1, 1, 0, -1, 1, 0, -1,
+    ],
+    kickStepsA: [0, 3, 6, 10, 12],
+    kickStepsB: [0, 3, 6, 8, 11, 14],
+    percSteps: [3, 6, 10, 14],
+  },
 ];
 
 type EngineVoices = {
@@ -106,6 +200,9 @@ export class RaceAudio {
   private musicIntensity = 0;
   private musicNodes: { osc: OscillatorNode; gain: GainNode }[] = [];
   private musicRunning = false;
+  private trackQueue: number[] = [];
+  private currentTrackIdx = 0;
+  private trackPickedForSession = false;
 
   private lastGear = 1;
   private lastBoost = 0;
@@ -151,6 +248,10 @@ export class RaceAudio {
 
   get musicEnabled(): boolean {
     return this.musicOn;
+  }
+
+  get currentTrackName(): string {
+    return MUSIC_TRACKS[this.currentTrackIdx]?.name ?? "RIO DRIFT";
   }
 
   get engineRunning(): boolean {
@@ -731,7 +832,48 @@ export class RaceAudio {
     window.setTimeout(() => this.groan(), 240);
   }
 
-  // ── procedural Brazilian Phonk / Club Boom-Boom music ─────────────────────
+  // ── Multi-Track Shuffled Brazilian Phonk / Club Boom-Boom Playlist ────────
+  private pickNextTrackIdx(avoidIdx?: number): number {
+    if (this.trackQueue.length === 0) {
+      const idxs = MUSIC_TRACKS.map((_, i) => i);
+      for (let i = idxs.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const tmp = idxs[i];
+        idxs[i] = idxs[j];
+        idxs[j] = tmp;
+      }
+      if (avoidIdx !== undefined && idxs.length > 1 && idxs[idxs.length - 1] === avoidIdx) {
+        const tmp = idxs[idxs.length - 1];
+        idxs[idxs.length - 1] = idxs[0];
+        idxs[0] = tmp;
+      }
+      this.trackQueue = idxs;
+    }
+    return this.trackQueue.pop() ?? 0;
+  }
+
+  /** Advance immediately to a fresh random track in the playlist. */
+  nextTrack(): string {
+    this.currentTrackIdx = this.pickNextTrackIdx(this.currentTrackIdx);
+    this.trackPickedForSession = true;
+    this.musicStep = 0;
+    if (this.ctx && this.musicRunning) {
+      this.musicNextTime = this.ctx.currentTime + 0.04;
+    }
+    return this.currentTrackName;
+  }
+
+  /** Pick a fresh track for a new race so consecutive races never repeat. */
+  rotateTrackForNewRace(): string {
+    this.currentTrackIdx = this.pickNextTrackIdx(this.currentTrackIdx);
+    this.trackPickedForSession = true;
+    this.musicStep = 0;
+    if (this.ctx && this.musicRunning) {
+      this.musicNextTime = this.ctx.currentTime + 0.05;
+    }
+    return this.currentTrackName;
+  }
+
   startMusic(): void {
     if (!this.musicOn || this.musicRunning || this.unavailable) return;
     try {
@@ -739,6 +881,10 @@ export class RaceAudio {
       const ctx = this.ctx;
       if (!ctx || !this.musicBus) return;
       if (ctx.state === "suspended") void ctx.resume();
+      if (!this.trackPickedForSession) {
+        this.currentTrackIdx = this.pickNextTrackIdx(this.currentTrackIdx);
+        this.trackPickedForSession = true;
+      }
       this.musicRunning = true;
       this.musicStep = 0;
       this.musicNextTime = ctx.currentTime + 0.05;
@@ -760,6 +906,7 @@ export class RaceAudio {
       this.musicTimer = null;
     }
     this.musicRunning = false;
+    this.trackPickedForSession = false;
     if (!ctx || !this.musicBus) return;
     try {
       const now = ctx.currentTime;
@@ -776,13 +923,19 @@ export class RaceAudio {
     if (this.musicNextTime < ctx.currentTime - 0.15) {
       this.musicNextTime = ctx.currentTime + 0.04;
     }
+    const track = MUSIC_TRACKS[this.currentTrackIdx] ?? MUSIC_TRACKS[0];
+    const stepDur = 60 / track.bpm / 4;
     const horizon = ctx.currentTime + 0.14;
     let guard = 0;
     while (this.musicNextTime < horizon && guard < 64) {
       guard += 1;
-      this.playStep(this.musicStep, this.musicNextTime);
-      this.musicNextTime += STEP;
+      this.playStep(this.musicStep, this.musicNextTime, track, stepDur);
+      this.musicNextTime += stepDur;
       this.musicStep += 1;
+      // On long endurance races, seamlessly switch to the next track every 256 steps (~28s)
+      if (this.musicStep > 0 && this.musicStep % 256 === 0) {
+        this.currentTrackIdx = this.pickNextTrackIdx(this.currentTrackIdx);
+      }
     }
   }
 
@@ -984,7 +1137,42 @@ export class RaceAudio {
     osc.stop(t + 0.13);
   }
 
-  private playStep(step: number, t: number): void {
+  /** Punchy club / rave acid lead stab for non-cowbell tracks. */
+  private clubLead(freq: number, t: number, dur: number, level: number, acid = false): void {
+    const ctx = this.ctx;
+    const bus = this.musicBus;
+    if (!ctx || !bus) return;
+
+    const osc1 = ctx.createOscillator();
+    const osc2 = ctx.createOscillator();
+    osc1.type = "sawtooth";
+    osc2.type = acid ? "square" : "sawtooth";
+    osc1.frequency.setValueAtTime(freq, t);
+    osc2.frequency.setValueAtTime(freq * (acid ? 0.5 : 1.007), t);
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.setValueAtTime(acid ? 2600 : 1900 + this.musicIntensity * 1400, t);
+    lp.frequency.exponentialRampToValueAtTime(380, t + dur);
+    lp.Q.value = acid ? 6.5 : 2.8;
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(level, t + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+
+    osc1.connect(lp);
+    osc2.connect(lp);
+    lp.connect(g);
+    g.connect(bus);
+
+    osc1.start(t);
+    osc2.start(t);
+    osc1.stop(t + dur + 0.04);
+    osc2.stop(t + dur + 0.04);
+  }
+
+  private playStep(step: number, t: number, track: MusicTrack, stepDur: number): void {
     const ctx = this.ctx;
     const bus = this.musicBus;
     if (!ctx || !bus) return;
@@ -993,53 +1181,78 @@ export class RaceAudio {
     const s = step % 16;
     const step32 = step % 32;
     const phrase = Math.floor(step / 32) % 2;
+    const section = Math.floor(step / 64) % 4; // Evolves energy across 4-bar sections
     const intensity = this.musicIntensity;
-    const root = PHONK_BASS_BARS[bar];
+    const root = track.bassBars[bar];
 
-    // 1. Club Boom-Boom + Brazilian Funk syncopated kick pattern
-    if (s === 0 || s === 4 || s === 8 || s === 12) {
-      this.phonkKick(t, 1.0);
-    } else if ((bar % 2 === 0 && s === 14) || (bar % 2 === 1 && (s === 6 || s === 14))) {
-      this.phonkKick(t, 0.85);
+    // 1. Track-specific club boom-boom / Brazilian funk kick pattern
+    const kickSteps = bar % 2 === 0 ? track.kickStepsA : track.kickStepsB;
+    if (kickSteps.includes(s)) {
+      const accent = s % 4 === 0 ? 1.0 : 0.84;
+      this.phonkKick(t, accent);
     }
 
-    // 2. Hard club clap on 2 & 4 + Brazilian tamborzao percussive bounce
+    // 2. Hard club clap on 2 & 4 + Brazilian funk / rave percussion
     if (s === 4 || s === 12) this.phonkDrum(t, "clap");
-    if (s === 3 || s === 6 || s === 11 || (bar === 3 && s === 15)) {
+    if (track.percSteps.includes(s)) {
       this.phonkDrum(t, "perc");
     }
 
-    // 3. Driving trap hi-hats + 32nd-note trap rolls on bar turnaround
+    // 3. Driving hi-hats & rolling trap/club fills
     if (s === 2 || s === 10) {
       this.phonkDrum(t, "openhat");
-    } else if (s % 2 === 0 || intensity > 0.15) {
+    } else if (s % 2 === 0 || intensity > 0.14 || section >= 1) {
       this.phonkDrum(t, "hat");
     }
     if ((bar === 1 || bar === 3) && (s === 14 || s === 15)) {
-      this.phonkDrum(t + STEP * 0.5, "hat");
+      this.phonkDrum(t + stepDur * 0.5, "hat");
     }
 
-    // 4. Slamming distorted 808 Phonk sub-bass (sidechain-spaced on offbeats & downbeats)
-    if (s === 0) {
-      this.phonkBass(root, t, STEP * 3.2, 0.44);
-    } else if (s === 6) {
-      this.phonkBass(root, t, STEP * 2.2, 0.4, root * 1.06);
-    } else if (s === 10) {
-      this.phonkBass(root * 1.122, t, STEP * 2.4, 0.42, root);
-    } else if (s === 14) {
-      this.phonkBass(root * 1.5, t, STEP * 1.8, 0.36);
+    // 4. Deep slamming 808 / club bassline tailored to track style
+    if (track.style === "club_boom" || track.style === "hyper_synth") {
+      // Pumping off-beat club bassline ("BOOM-bwa BOOM-bwa")
+      if (s === 2 || s === 6 || s === 10 || s === 14) {
+        const mult = s === 14 ? 1.189 : 1.0;
+        this.phonkBass(root * mult, t, stepDur * 1.9, 0.44);
+      } else if (s === 0) {
+        this.phonkBass(root, t, stepDur * 2.2, 0.36);
+      }
+    } else {
+      // Syncopated sliding Brazilian Phonk / Drift 808 bass
+      if (s === 0) {
+        this.phonkBass(root, t, stepDur * 3.2, 0.46);
+      } else if (s === 6) {
+        this.phonkBass(root, t, stepDur * 2.2, 0.4, root * 1.06);
+      } else if (s === 10) {
+        this.phonkBass(root * 1.122, t, stepDur * 2.4, 0.42, root);
+      } else if (s === 14) {
+        this.phonkBass(root * 1.5, t, stepDur * 1.8, 0.36);
+      }
     }
 
-    // 5. Iconic 808 Phonk Cowbell lead hook (always audible, brighter & punchier at speed)
-    const pattern = phrase === 0 ? COWBELL_PATTERN_A : COWBELL_PATTERN_B;
+    // 5. Track-specific melodic lead hook (rotates between cowbell, acid rave stab & dark synth)
+    const pattern = phrase === 0 ? track.patternA : track.patternB;
     const noteIdx = pattern[step32];
     if (noteIdx >= 0) {
-      const freq = COWBELL_NOTES[noteIdx];
-      this.phonkCowbell(freq, t, STEP * 1.65, 0.24 + intensity * 0.08);
+      const freq = track.leadScale[noteIdx % track.leadScale.length];
+      if (track.style === "club_boom") {
+        this.clubLead(freq, t, stepDur * 1.8, 0.19 + intensity * 0.06, true);
+      } else if (track.style === "hyper_synth") {
+        this.clubLead(freq, t, stepDur * 1.55, 0.17 + intensity * 0.06, false);
+        if (section >= 1 && s % 4 === 0) {
+          this.phonkCowbell(freq * 1.0, t, stepDur * 1.2, 0.14);
+        }
+      } else {
+        this.phonkCowbell(freq, t, stepDur * 1.65, 0.24 + intensity * 0.08);
+      }
     }
 
-    // 6. Montagem vocal-formant chop stabs on upbeat energy
-    if ((s === 2 || s === 10 || (intensity > 0.35 && s === 14)) && bar % 2 === 1) {
+    // 6. Montagem vocal-formant chop stabs on peak sections
+    if (
+      (track.style === "brazilian_phonk" || track.style === "baile_bass" || section >= 2) &&
+      (s === 2 || s === 10 || (intensity > 0.32 && s === 14)) &&
+      bar % 2 === 1
+    ) {
       this.phonkChop(root * 4, t, 0.11 + intensity * 0.07);
     }
   }

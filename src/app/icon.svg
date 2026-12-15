@@ -1,17 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="REDLINE">
-  <defs>
-    <linearGradient id="g1" x1="8" y1="56" x2="56" y2="8" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#ff2d7a" />
-      <stop offset="0.55" stop-color="#ff7a18" />
-      <stop offset="1" stop-color="#ffe14d" />
-    </linearGradient>
-    <linearGradient id="g2" x1="16" y1="52" x2="44" y2="24" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#22e5ff" />
-      <stop offset="1" stop-color="#7c7bff" />
-    </linearGradient>
-  </defs>
-  <rect width="64" height="64" rx="14" fill="#05060b" />
-  <path d="M10 54 L27 8 L36 8 L19 54 Z" fill="url(#g1)" />
-  <path d="M26 54 L43 8 L52 8 L35 54 Z" fill="url(#g1)" opacity="0.55" />
-  <path d="M7 54 L15 36 L23 54 Z" fill="url(#g2)" />
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="SPEEDRACER">
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="#0b0e17" stroke="rgba(255,255,255,0.16)" stroke-width="2" />
+  <path d="M16 20 H44 L36 30.5 H24 L18.5 38 H12 L21.8 25 H13.5 L16 20 Z" fill="#ffffff" />
+  <path d="M27.8 33.5 H52 L47.6 39.2 H40.8 L31.2 47 H18 L27.8 33.5 Z" fill="#ff2e5b" />
 </svg>

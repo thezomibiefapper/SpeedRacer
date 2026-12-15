@@ -8,6 +8,8 @@ import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js
 import { getCar } from "@/lib/cars";
 import { METERS_PER_CHAR, type SceneViewState, type VisualRacerSeed } from "@/lib/race-core";
 import { CarAssetCache, createCarModel, type CarModel } from "./car-models";
+import { BIOMES, type BiomeConfig, type BiomeId } from "./biomes";
+import { buildBiomeWorldScenery, MeteorSystem } from "./biome-scenery";
 export type CameraMode = "chase" | "close" | "hood" | "far";
 
 /**
@@ -1026,19 +1028,28 @@ function buildChevronTexture(): THREE.CanvasTexture {
 }
 
 /**
- * Custom Midnight Palm City / Wangan PMREM Environment Map.
- * Creates bright overhead highway light strips, cool twilight zenith, subtle
- * warm-coral & ice-cyan urban reflection bands so widebody clearcoat paint
- * and wet tarmac puddles reflect authentic Need for Speed midnight light streaks.
+ * Biome-Aware PMREM Environment Map.
+ * Adapts reflections to match scorching daylight sun, icy glacier sky,
+ * deep-space nebulae, alien bioluminescence, or midnight metropolis light strips.
  */
-function buildNightCityEnvironment(renderer: THREE.WebGLRenderer): THREE.WebGLRenderTarget {
+function buildBiomeEnvironment(renderer: THREE.WebGLRenderer, biome: BiomeConfig): THREE.WebGLRenderTarget {
   const envScene = new THREE.Scene();
-  envScene.background = new THREE.Color(0x080d1d);
+  envScene.background = new THREE.Color(biome.bgHex);
 
   const domeGeo = new THREE.SphereGeometry(40, 24, 16);
+  const gCol = new THREE.Color(biome.groundHex);
   const domeMat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
-    uniforms: {},
+    uniforms: {
+      uZenith: { value: new THREE.Vector3(...biome.skyZenith) },
+      uHorizon: { value: new THREE.Vector3(...biome.skyHorizon) },
+      uGlowA: { value: new THREE.Vector3(...biome.skyGlowA) },
+      uGlowB: { value: new THREE.Vector3(...biome.skyGlowB) },
+      uGround: { value: new THREE.Vector3(gCol.r, gCol.g, gCol.b) },
+      uSunDir: { value: new THREE.Vector3(...biome.sunDir).normalize() },
+      uSunCol: { value: new THREE.Vector3(...biome.sunColor) },
+      uDaylight: { value: biome.daylight ? 1.0 : 0.0 },
+    },
     vertexShader: `
       varying vec3 vPos;
       void main() {
@@ -1047,66 +1058,69 @@ function buildNightCityEnvironment(renderer: THREE.WebGLRenderer): THREE.WebGLRe
       }
     `,
     fragmentShader: `
+      uniform vec3 uZenith;
+      uniform vec3 uHorizon;
+      uniform vec3 uGlowA;
+      uniform vec3 uGlowB;
+      uniform vec3 uGround;
+      uniform vec3 uSunDir;
+      uniform vec3 uSunCol;
+      uniform float uDaylight;
       varying vec3 vPos;
       void main() {
         float y = vPos.y;
-        vec3 zenith = vec3(0.03, 0.06, 0.16);
-        vec3 horizon = vec3(0.16, 0.21, 0.36);
-        vec3 cityGlow = mix(vec3(0.55, 0.26, 0.32), vec3(0.24, 0.42, 0.56), smoothstep(-0.6, 0.6, vPos.x));
-        vec3 ground = vec3(0.025, 0.035, 0.06);
+        vec3 cityGlow = mix(uGlowA, uGlowB, smoothstep(-0.6, 0.6, vPos.x));
         vec3 col = y >= 0.0
-          ? mix(horizon, zenith, pow(clamp(y, 0.0, 1.0), 0.52))
-          : mix(horizon * 0.48, ground, clamp(-y * 2.5, 0.0, 1.0));
-        float band = exp(-pow((y - 0.045) * 8.5, 2.0));
-        col += cityGlow * band * 0.65;
+          ? mix(uHorizon, uZenith, pow(clamp(y, 0.0, 1.0), 0.52))
+          : mix(uHorizon * 0.55, uGround * 0.65, clamp(-y * 2.5, 0.0, 1.0));
+        float band = exp(-pow((y - 0.045) * 7.5, 2.0));
+        col += cityGlow * band * mix(0.65, 0.35, uDaylight);
+        float sDot = max(dot(vPos, uSunDir), 0.0);
+        col += uSunCol * pow(sDot, mix(14.0, 8.0, uDaylight)) * mix(0.6, 2.4, uDaylight);
         gl_FragColor = vec4(col, 1.0);
       }
     `,
   });
   envScene.add(new THREE.Mesh(domeGeo, domeMat));
 
-  // Overhead highway luminaire reflection strips + cool moonlight spine
-  const warmMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.7, 2.05, 1.4) });
-  const coolMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.25, 1.75, 2.6) });
-  const coralMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.9, 0.62, 0.92) });
-  const stripGeo = new THREE.BoxGeometry(1.4, 0.42, 30);
-  const sLeft = new THREE.Mesh(stripGeo, warmMat);
-  sLeft.position.set(-10, 12, 0);
-  const sRight = new THREE.Mesh(stripGeo, warmMat);
-  sRight.position.set(10, 12, 0);
-  const sTop = new THREE.Mesh(new THREE.BoxGeometry(6.5, 0.5, 32), coolMat);
-  sTop.position.set(0, 18, 0);
-  envScene.add(sLeft, sRight, sTop);
+  const disposables: { dispose(): void }[] = [domeGeo, domeMat];
 
-  // Subtle side skyline light panels (warm gold left, cool ice + subtle coral accent right)
-  const winMatL = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.05, 0.82, 0.58) });
-  const winMatR = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.62, 0.95, 1.35) });
-  const sideGeo = new THREE.BoxGeometry(0.5, 6.5, 34);
-  const wL = new THREE.Mesh(sideGeo, winMatL);
-  wL.position.set(-22, 4.5, 0);
-  const wR = new THREE.Mesh(sideGeo, winMatR);
-  wR.position.set(22, 4.5, 0);
-  const accentBar = new THREE.Mesh(new THREE.BoxGeometry(0.45, 2.2, 16), coralMat);
-  accentBar.position.set(-20, 9.2, -4);
-  envScene.add(wL, wR, accentBar);
+  if (biome.daylight) {
+    // High-energy sunlit sky reflection disc for authentic daylight clearcoat highlights
+    const sunOrbGeo = new THREE.SphereGeometry(6.5, 16, 12);
+    const sunOrbMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(biome.sunColor[0] * 3.8, biome.sunColor[1] * 3.6, biome.sunColor[2] * 3.2),
+    });
+    const sunOrb = new THREE.Mesh(sunOrbGeo, sunOrbMat);
+    sunOrb.position.set(biome.sunDir[0] * 26, Math.max(8, biome.sunDir[1] * 26), biome.sunDir[2] * 26);
+    envScene.add(sunOrb);
+    disposables.push(sunOrbGeo, sunOrbMat);
+  } else {
+    // Overhead luminaire / nebula reflection strips for dramatic specular gloss on dark/cosmic maps
+    const warmMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(biome.skyGlowA[0] * 3.2 + 0.6, biome.skyGlowA[1] * 3.2 + 0.5, biome.skyGlowA[2] * 3.2 + 0.5),
+    });
+    const coolMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(biome.skyGlowB[0] * 2.8 + 0.5, biome.skyGlowB[1] * 2.8 + 0.6, biome.skyGlowB[2] * 2.8 + 0.9),
+    });
+    const stripGeo = new THREE.BoxGeometry(1.4, 0.42, 30);
+    const sLeft = new THREE.Mesh(stripGeo, warmMat);
+    sLeft.position.set(-10, 12, 0);
+    const sRight = new THREE.Mesh(stripGeo, warmMat);
+    sRight.position.set(10, 12, 0);
+    const sTopGeo = new THREE.BoxGeometry(6.5, 0.5, 32);
+    const sTop = new THREE.Mesh(sTopGeo, coolMat);
+    sTop.position.set(0, 18, 0);
+    envScene.add(sLeft, sRight, sTop);
+    disposables.push(stripGeo, sTopGeo, warmMat, coolMat);
+  }
 
   const pmrem = new THREE.PMREMGenerator(renderer);
   pmrem.compileEquirectangularShader();
   const rt = pmrem.fromScene(envScene, 0.032);
   pmrem.dispose();
 
-  domeGeo.dispose();
-  domeMat.dispose();
-  stripGeo.dispose();
-  sideGeo.dispose();
-  warmMat.dispose();
-  coolMat.dispose();
-  coralMat.dispose();
-  winMatL.dispose();
-  winMatR.dispose();
-  sTop.geometry.dispose();
-  accentBar.geometry.dispose();
-
+  for (const d of disposables) d.dispose();
   return rt;
 }
 
@@ -1299,6 +1313,7 @@ export type RaceRendererOptions = {
   canvas: HTMLCanvasElement;
   racers: VisualRacerSeed[];
   raceDistance?: number;
+  biome?: BiomeId;
   getViewState: () => SceneViewState;
   onReady?: () => void;
   onError?: (err: unknown) => void;
@@ -1309,6 +1324,7 @@ export class RaceRenderer {
   private canvas: HTMLCanvasElement;
   private racers: VisualRacerSeed[];
   private raceDist: number;
+  private biome: BiomeConfig;
   private getViewState: () => SceneViewState;
   private reducedMotion: boolean;
 
@@ -1326,6 +1342,7 @@ export class RaceRenderer {
   private cars: CarVisual[] = [];
   private carAssets: CarAssetCache;
   private lamps: LampNode[] = [];
+  private meteors: MeteorSystem | null = null;
 
   // Landmark s-ranges so streetlamps/trees/buildings respect bridge & tunnel clearances
   private bridgeRange: [number, number] | null = null;
@@ -1333,7 +1350,23 @@ export class RaceRenderer {
   private tunnelFactor = 0;
 
   // Live shader uniforms (updated in place with zero GC)
-  private skyUniforms = { uTime: { value: 0 } };
+  private skyUniforms = {
+    uTime: { value: 0 },
+    uZenith: { value: new THREE.Vector3() },
+    uMidSky: { value: new THREE.Vector3() },
+    uHorizon: { value: new THREE.Vector3() },
+    uGlowA: { value: new THREE.Vector3() },
+    uGlowB: { value: new THREE.Vector3() },
+    uSunDir: { value: new THREE.Vector3() },
+    uSunColor: { value: new THREE.Vector3() },
+    uSunSize: { value: 0.9991 },
+    uSunHaloPow: { value: 12.0 },
+    uSunHaloStr: { value: 0.34 },
+    uCloudDensity: { value: 0.78 },
+    uStarStr: { value: 0.55 },
+    uNebulaStr: { value: 0.0 },
+    uPlanetMode: { value: 0.0 },
+  };
   private roadUniforms = {
     uTime: { value: 0 },
     uPlayerPos: { value: new THREE.Vector3() },
@@ -1341,9 +1374,10 @@ export class RaceRenderer {
     uPlayerBrake: { value: 0.45 },
     uSpeed01: { value: 0 },
     uBackfire: { value: 0 },
+    uWetness: { value: 1.0 },
   };
 
-  // Subtle camera-space atmospheric midnight rain (NOT car trails!)
+  // Subtle camera-space atmospheric weather particles (rain / snow / desert dust / alien spores / stardust)
   private rainLines: THREE.LineSegments | null = null;
   private rainMat: THREE.LineBasicMaterial | null = null;
   private rainPos: Float32Array | null = null;
@@ -1405,8 +1439,26 @@ export class RaceRenderer {
     this.canvas = options.canvas;
     this.racers = options.racers;
     this.raceDist = Math.max(600, options.raceDistance ?? 180 * METERS_PER_CHAR);
+    this.biome = BIOMES[options.biome ?? "neon_city"] ?? BIOMES.neon_city;
     this.getViewState = options.getViewState;
     this.reducedMotion = Boolean(options.reducedMotion);
+
+    // Populate biome sky & road uniforms
+    this.skyUniforms.uZenith.value.set(...this.biome.skyZenith);
+    this.skyUniforms.uMidSky.value.set(...this.biome.skyMid);
+    this.skyUniforms.uHorizon.value.set(...this.biome.skyHorizon);
+    this.skyUniforms.uGlowA.value.set(...this.biome.skyGlowA);
+    this.skyUniforms.uGlowB.value.set(...this.biome.skyGlowB);
+    this.skyUniforms.uSunDir.value.set(...this.biome.sunDir).normalize();
+    this.skyUniforms.uSunColor.value.set(...this.biome.sunColor);
+    this.skyUniforms.uSunSize.value = this.biome.sunSize;
+    this.skyUniforms.uSunHaloPow.value = this.biome.sunHaloPower;
+    this.skyUniforms.uSunHaloStr.value = this.biome.sunHaloStrength;
+    this.skyUniforms.uCloudDensity.value = this.biome.cloudDensity;
+    this.skyUniforms.uStarStr.value = this.biome.starStrength;
+    this.skyUniforms.uNebulaStr.value = this.biome.nebulaStrength;
+    this.skyUniforms.uPlanetMode.value = this.biome.planetMode;
+    this.roadUniforms.uWetness.value = this.biome.roadWetness;
 
     // Probe WebGL renderer capabilities cleanly
     const probe = new THREE.WebGLRenderer({
@@ -1422,13 +1474,13 @@ export class RaceRenderer {
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.1;
+    this.renderer.toneMappingExposure = this.biome.exposure;
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x080d1a);
-    this.scene.fog = new THREE.FogExp2(0x0a1122, 0.00205);
+    this.scene.background = new THREE.Color(this.biome.bgHex);
+    this.scene.fog = new THREE.FogExp2(this.biome.fogHex, this.biome.fogDensity);
 
     this.camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.25, 960);
     this.camera.rotation.order = "YXZ";
@@ -1438,32 +1490,47 @@ export class RaceRenderer {
     const sEnd = START_OFFSET + this.raceDist + RUNOUT;
     this.table = buildTrackTable(sStart, sEnd, 1);
 
-    // Compute iconic Need for Speed landmark stretches safely inside race distance
-    if (this.raceDist >= 420) {
+    // Compute iconic Need for Speed landmark stretches where supported by the biome
+    if (this.biome.hasBridge && this.raceDist >= 420) {
       const b0 = START_OFFSET + Math.round(Math.min(210, this.raceDist * 0.2));
       const bLen = Math.min(180, Math.round(this.raceDist * 0.24));
       this.bridgeRange = [b0, b0 + bLen];
     }
-    if (this.raceDist >= 540) {
+    if (this.biome.hasTunnel && this.raceDist >= 540) {
       const t0 = START_OFFSET + Math.round(this.raceDist * 0.56);
       const tLen = Math.min(168, Math.round(this.raceDist * 0.2));
       this.tunnelRange = [t0, t0 + tLen];
     }
 
-    // Environment reflections & lighting
-    this.envTarget = buildNightCityEnvironment(this.renderer);
+    // Environment reflections & lighting tailored to biome
+    this.envTarget = buildBiomeEnvironment(this.renderer, this.biome);
     this.scene.environment = this.envTarget.texture;
     this.buildSkyAndGround();
     this.buildLighting();
 
-    // Build world: wet-reflection expressway, bridge, tunnel, corner chevrons, streetlights, gantries, cityscape, palms, rain
+    // Build world: highway deck, landmarks, biome scenery, weather, and falling meteors
     const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
     this.buildExpressway(sStart, sEnd, maxAniso);
     this.buildNeedForSpeedLandmarks(maxAniso);
-    this.buildStreetlights(sStart, sEnd);
+    if (this.biome.hasStreetlights) {
+      this.buildStreetlights(sStart, sEnd);
+    }
     this.buildGantriesAndOverpasses(sStart, sEnd);
-    this.buildCityscape(sStart, sEnd, maxAniso);
+    if (this.biome.id === "neon_city") {
+      this.buildCityscape(sStart, sEnd, maxAniso);
+    } else {
+      buildBiomeWorldScenery({
+        biome: this.biome,
+        scene: this.scene,
+        sStart,
+        sEnd,
+        roadHalf: ROAD_HALF,
+        sample: (s) => sampleTrackInto(this.table, s, this.scratchSample),
+        trackDisposable: (d) => this.trackDisposable(d),
+      });
+    }
     this.buildMidnightRain();
+    this.meteors = new MeteorSystem(this.scene, this.biome, (d) => this.trackDisposable(d), this.reducedMotion);
 
     // Build Need for Speed widebody cars with grounded suspension rigs
     this.carAssets = new CarAssetCache();
@@ -1476,7 +1543,12 @@ export class RaceRenderer {
       this.composer = new EffectComposer(this.renderer);
       this.composer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
       this.composer.addPass(new RenderPass(this.scene, this.camera));
-      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w / 2, h / 2), 0.42, 0.36, 0.88);
+      this.bloomPass = new UnrealBloomPass(
+        new THREE.Vector2(w / 2, h / 2),
+        this.biome.bloomStrength,
+        0.36,
+        this.biome.bloomThreshold,
+      );
       this.composer.addPass(this.bloomPass);
       this.gradePass = new ShaderPass(NFS_GRADE_SHADER);
       this.composer.addPass(this.gradePass);
@@ -1522,7 +1594,7 @@ export class RaceRenderer {
     return d;
   }
 
-  // ── Volumetric-Feel Moonlit Storm Cloud Sky & Midnight Harbor Bay ─────────
+  // ── Multi-Biome Celestial Sky Shader (Blazing Sun, Nebulae, Planets & Clouds) ─
   private buildSkyAndGround(): void {
     const skyGeo = this.trackDisposable(new THREE.SphereGeometry(820, 32, 24));
     const skyMat = this.trackDisposable(
@@ -1540,6 +1612,20 @@ export class RaceRenderer {
         `,
         fragmentShader: /* glsl */ `
           uniform float uTime;
+          uniform vec3 uZenith;
+          uniform vec3 uMidSky;
+          uniform vec3 uHorizon;
+          uniform vec3 uGlowA;
+          uniform vec3 uGlowB;
+          uniform vec3 uSunDir;
+          uniform vec3 uSunColor;
+          uniform float uSunSize;
+          uniform float uSunHaloPow;
+          uniform float uSunHaloStr;
+          uniform float uCloudDensity;
+          uniform float uStarStr;
+          uniform float uNebulaStr;
+          uniform float uPlanetMode;
           varying vec3 vDir;
 
           float hash2(vec2 p) {
@@ -1570,51 +1656,105 @@ export class RaceRenderer {
 
           void main() {
             float y = vDir.y;
-            vec3 zenith = vec3(0.018, 0.032, 0.082);
-            vec3 midSky = vec3(0.052, 0.082, 0.175);
-            vec3 horizon = vec3(0.115, 0.145, 0.245);
-            vec3 palmWarm = vec3(0.32, 0.17, 0.22);
-            vec3 bayCool = vec3(0.14, 0.24, 0.36);
 
-            vec3 col = mix(horizon, midSky, smoothstep(0.0, 0.24, max(y, 0.0)));
-            col = mix(col, zenith, smoothstep(0.2, 0.78, max(y, 0.0)));
+            vec3 col = mix(uHorizon, uMidSky, smoothstep(0.0, 0.24, max(y, 0.0)));
+            col = mix(col, uZenith, smoothstep(0.2, 0.78, max(y, 0.0)));
 
-            // Rich Palm City / coastal metropolis horizon glow
-            float hazeBand = exp(-pow((y - 0.022) * 10.5, 2.0));
-            vec3 cityGlow = mix(palmWarm, bayCool, smoothstep(-0.7, 0.7, vDir.x));
-            col += cityGlow * hazeBand * 0.52;
+            // Horizon atmospheric scattering & ambient glow band
+            float hazeBand = exp(-pow((y - 0.025) * 9.5, 2.0));
+            vec3 horizonGlow = mix(uGlowA, uGlowB, smoothstep(-0.7, 0.7, vDir.x));
+            col += horizonGlow * hazeBand * 0.48;
 
-            // Moon + atmospheric silver-blue halo
-            vec3 moonDir = normalize(vec3(-0.36, 0.44, -0.82));
-            float moonDot = max(dot(vDir, moonDir), 0.0);
-            col += vec3(0.28, 0.42, 0.68) * pow(moonDot, 12.0) * 0.34;
-            col += vec3(0.92, 0.96, 1.0) * smoothstep(0.9991, 0.99965, moonDot) * 1.1;
+            // Cosmic nebula clouds & arctic aurora bands
+            if (uNebulaStr > 0.01 && y > -0.05) {
+              vec2 nebUv = vDir.xz / (abs(y) + 0.35) * 1.45 + vec2(uTime * 0.004, -uTime * 0.003);
+              float n1 = fbm(nebUv);
+              float n2 = fbm(nebUv * 1.9 + vec2(4.2, -3.1));
+              float nebMask = smoothstep(0.36, 0.78, n1 * 0.65 + n2 * 0.45) * smoothstep(-0.02, 0.28, y);
+              vec3 nebCol = mix(uGlowA, uGlowB, n2);
+              col += nebCol * nebMask * uNebulaStr * 0.68;
+            }
 
-            // Layered drifting midnight storm clouds backlit by moon & underlit by city
-            if (y > 0.02) {
+            // Crisp deep-space & night starfield
+            if (uStarStr > 0.01 && y > 0.03) {
+              vec2 grid = floor(vDir.xz / max(0.18, y + 0.08) * 195.0);
+              float st = hash2(grid);
+              if (st > 0.991) {
+                float twinkle = 0.65 + 0.35 * sin(uTime * 2.4 + st * 420.0);
+                float bright = smoothstep(0.03, 0.32, y) * (0.4 + 0.6 * fract(st * 173.3)) * twinkle;
+                col += vec3(0.9, 0.95, 1.0) * bright * uStarStr;
+              }
+            }
+
+            // Primary Sun / Moon Disc + Intense Atmospheric Corona Halo
+            float sunDot = max(dot(vDir, uSunDir), 0.0);
+            col += uSunColor * pow(sunDot, uSunHaloPow) * uSunHaloStr;
+            col += uSunColor * smoothstep(uSunSize, min(0.99992, uSunSize + 0.0014), sunDot) * 1.85;
+
+            // Celestial Landmark Planets (Orbital Ringed Gas Giant / Blue Earth / Twin Alien Moons)
+            if (uPlanetMode > 0.5 && uPlanetMode < 1.5) {
+              // Deep Space: Giant Ringed Gas Giant looming ahead-left
+              vec3 pDir = normalize(vec3(-0.32, 0.27, -0.91));
+              float pDot = dot(vDir, pDir);
+              if (pDot > 0.976) {
+                float edge = smoothstep(0.976, 0.9795, pDot);
+                float bands = 0.5 + 0.5 * sin((vDir.y - pDir.y) * 95.0 + fbm(vDir.xy * 18.0) * 3.0);
+                vec3 pCol = mix(vec3(0.45, 0.24, 0.62), vec3(0.92, 0.68, 0.45), bands);
+                float shade = smoothstep(-0.18, 0.22, dot(normalize(vDir - pDir), uSunDir));
+                col = mix(col, pCol * (0.28 + 0.85 * shade), edge);
+              }
+              // Diagonal planetary ring arc
+              vec3 rel = vDir - pDir;
+              float ringDist = length(vec2(rel.x * 0.72 + rel.y * 0.65, (rel.y * 0.72 - rel.x * 0.65) * 4.8));
+              if (ringDist > 0.16 && ringDist < 0.34 && pDot < 0.9775) {
+                float rAlpha = smoothstep(0.16, 0.19, ringDist) * smoothstep(0.34, 0.29, ringDist) * 0.62;
+                col += vec3(0.75, 0.68, 0.95) * rAlpha;
+              }
+            } else if (uPlanetMode > 1.5 && uPlanetMode < 2.5) {
+              // Lunar Crater: Glowing Blue Earth floating above the lunar horizon
+              vec3 eDir = normalize(vec3(0.28, 0.29, -0.915));
+              float eDot = dot(vDir, eDir);
+              if (eDot > 0.985) {
+                float edge = smoothstep(0.985, 0.9875, eDot);
+                float clouds = fbm((vDir.xy - eDir.xy) * 28.0 + vec2(uTime * 0.01, 0.0));
+                vec3 ocean = mix(vec3(0.08, 0.32, 0.78), vec3(0.18, 0.58, 0.42), smoothstep(0.48, 0.62, clouds));
+                vec3 earthCol = mix(ocean, vec3(0.95, 0.98, 1.0), smoothstep(0.56, 0.74, clouds));
+                float rim = smoothstep(0.992, 0.985, eDot);
+                earthCol += vec3(0.35, 0.72, 1.0) * rim * 0.85;
+                col = mix(col, earthCol, edge);
+              }
+            } else if (uPlanetMode > 2.5) {
+              // Xeno Planet: Twin Bioluminescent Alien Moons
+              vec3 m1 = normalize(vec3(-0.34, 0.32, -0.88));
+              float d1 = dot(vDir, m1);
+              if (d1 > 0.986) {
+                float e1 = smoothstep(0.986, 0.9885, d1);
+                float tex = fbm((vDir.xy - m1.xy) * 26.0);
+                col = mix(col, mix(vec3(0.14, 0.72, 0.62), vec3(0.75, 1.0, 0.86), tex), e1);
+              }
+              vec3 m2 = normalize(vec3(-0.18, 0.22, -0.955));
+              float d2 = dot(vDir, m2);
+              if (d2 > 0.9945) {
+                float e2 = smoothstep(0.9945, 0.996, d2);
+                col = mix(col, vec3(0.95, 0.42, 0.88), e2);
+              }
+            }
+
+            // Layered drifting atmospheric clouds (sunlit bright or moonlit dramatic)
+            if (uCloudDensity > 0.02 && y > 0.02) {
               vec2 cloudUv = vDir.xz / (y + 0.18) * 1.35 + vec2(uTime * 0.008, -uTime * 0.005);
               float c1 = fbm(cloudUv);
               float c2 = fbm(cloudUv * 2.1 - vec2(uTime * 0.012, 0.0));
               float density = smoothstep(0.42, 0.82, c1 * 0.72 + c2 * 0.36) * smoothstep(0.02, 0.22, y) * smoothstep(0.92, 0.3, y);
-              vec3 cloudDark = vec3(0.032, 0.045, 0.088);
-              vec3 cloudMoonRim = vec3(0.28, 0.38, 0.58) * pow(moonDot, 4.0) * 0.85;
-              vec3 cloudUnderGlow = cityGlow * exp(-y * 5.0) * 0.42;
-              vec3 cloudCol = cloudDark + cloudMoonRim + cloudUnderGlow;
-              col = mix(col, cloudCol, density * 0.78);
-
-              // Crisp zenith stars peeking between cloud breaks
-              if (y > 0.2 && density < 0.35) {
-                vec2 grid = floor(vDir.xz / max(0.25, y) * 185.0);
-                float st = hash2(grid);
-                if (st > 0.9935) {
-                  float bright = smoothstep(0.2, 0.58, y) * (1.0 - density * 2.2) * (0.35 + 0.65 * fract(st * 173.3));
-                  col += vec3(0.84, 0.91, 1.0) * bright * 0.55;
-                }
-              }
+              vec3 cloudBase = mix(uMidSky * 0.65, uHorizon * 0.95, 0.5);
+              vec3 cloudRim = uSunColor * pow(sunDot, 4.0) * 0.72;
+              vec3 cloudUnderGlow = horizonGlow * exp(-y * 5.0) * 0.38;
+              vec3 cloudCol = cloudBase + cloudRim + cloudUnderGlow;
+              col = mix(col, cloudCol, density * uCloudDensity);
             }
 
             if (y < 0.0) {
-              col = mix(horizon * 0.45, vec3(0.02, 0.032, 0.062), smoothstep(0.0, -0.2, y));
+              col = mix(uHorizon * 0.55, uZenith * 0.4, smoothstep(0.0, -0.22, y));
             }
             gl_FragColor = vec4(col, 1.0);
           }
@@ -1625,30 +1765,34 @@ export class RaceRenderer {
     this.skyMesh.frustumCulled = false;
     this.scene.add(this.skyMesh);
 
-    // Wide glossy midnight coastal bay plane beneath viaduct height reflecting the skyline
+    // Wide biome terrain / bay / lunar dust / cosmic void plane beneath highway
     const groundGeo = this.trackDisposable(new THREE.PlaneGeometry(7800, 7800));
     const groundMat = this.trackDisposable(
       new THREE.MeshStandardMaterial({
-        color: 0x070d1a,
-        roughness: 0.22,
-        metalness: 0.78,
-        envMapIntensity: 1.55,
+        color: this.biome.groundHex,
+        roughness: this.biome.groundRoughness,
+        metalness: this.biome.groundMetalness,
+        envMapIntensity: this.biome.daylight ? 1.15 : 1.55,
       }),
     );
     const ground = new THREE.Mesh(groundGeo, groundMat);
     ground.rotation.x = -Math.PI / 2;
     ground.position.set(0, -1.6, -this.raceDist * 0.5);
+    ground.receiveShadow = true;
     this.scene.add(ground);
   }
 
-  // ── Calibrated Night Expressway Lighting Rig ──────────────────────────────
+  // ── Calibrated Biome-Adaptive Lighting Rig (Blazing Sun or Midnight Neon) ─
   private buildLighting(): void {
-    // Cool nocturnal sky + dark wet-asphalt ground bounce
-    const hemi = new THREE.HemisphereLight(0x7d9ed4, 0x181f2c, 0.72);
+    const hemi = new THREE.HemisphereLight(
+      this.biome.hemiSkyHex,
+      this.biome.hemiGroundHex,
+      this.biome.hemiIntensity,
+    );
     this.scene.add(hemi);
 
-    // Moonlight / high-mast directional key casting crisp shadows under cars
-    this.keyLight = new THREE.DirectionalLight(0xc2d8fa, 1.35);
+    // Directional Sun / Moon key casting crisp grounded shadows under cars
+    this.keyLight = new THREE.DirectionalLight(this.biome.keyHex, this.biome.keyIntensity);
     this.keyLight.castShadow = !this.isSoftwareGl;
     this.keyLight.shadow.mapSize.set(2048, 2048);
     this.keyLight.shadow.camera.near = 2;
@@ -1663,22 +1807,21 @@ export class RaceRenderer {
     this.keyLight.target = this.keyTarget;
     this.scene.add(this.keyLight, this.keyTarget);
 
-    // Subtle warm metropolitan rim fill
-    const rim = new THREE.DirectionalLight(0xffc999, 0.42);
+    // Biome rim fill (desert orange, arctic ice, alien magenta, midnight amber)
+    const rim = new THREE.DirectionalLight(this.biome.rimHex, this.biome.rimIntensity);
     rim.position.set(45, 22, 65);
     this.scene.add(rim);
 
-    // 2 Real player headlights illuminating the wet road surface & barriers ahead
-    this.headSpotL = new THREE.SpotLight(0xe6f1ff, 44, 62, 0.46, 0.85, 1.65);
-    this.headSpotR = new THREE.SpotLight(0xe6f1ff, 44, 62, 0.46, 0.85, 1.65);
+    // 2 Real player headlights illuminating dark/stormy roads ahead
+    this.headSpotL = new THREE.SpotLight(0xe6f1ff, this.biome.headlightIntensity, 62, 0.46, 0.85, 1.65);
+    this.headSpotR = new THREE.SpotLight(0xe6f1ff, this.biome.headlightIntensity, 62, 0.46, 0.85, 1.65);
     this.headSpotL.target = this.headTargetL;
     this.headSpotR.target = this.headTargetR;
     this.scene.add(this.headSpotL, this.headSpotR, this.headTargetL, this.headTargetR);
 
-    // 2 Dynamic overhead streetlamp PointLights recycled to the nearest poles above the player
-    // so real warm specular reflections glide continuously over the car's clearcoat & wet asphalt!
-    this.overheadLightA = new THREE.PointLight(0xffd29a, 28, 36, 1.8);
-    this.overheadLightB = new THREE.PointLight(0xffd29a, 28, 36, 1.8);
+    // 2 Dynamic overhead streetlamp PointLights recycled to nearest poles above player
+    this.overheadLightA = new THREE.PointLight(0xffd29a, this.biome.overheadLampIntensity, 36, 1.8);
+    this.overheadLightB = new THREE.PointLight(0xffd29a, this.biome.overheadLampIntensity, 36, 1.8);
     this.scene.add(this.overheadLightA, this.overheadLightB);
   }
 
@@ -1753,13 +1896,14 @@ export class RaceRenderer {
     const roadGeo = this.buildProfileRibbon(sStart, sEnd, SEGMENT_LEN, roadProfile, 1 / 16);
     const roadMat = this.trackDisposable(
       new THREE.MeshStandardMaterial({
+        color: this.biome.roadTintHex,
         map: asphaltPbr.map,
         roughnessMap: asphaltPbr.roughnessMap,
         normalMap: asphaltPbr.normalMap,
         normalScale: new THREE.Vector2(0.85, 0.85),
         roughness: 1.0,
-        metalness: 0.16,
-        envMapIntensity: 1.95,
+        metalness: 0.16 * this.biome.roadWetness,
+        envMapIntensity: 0.75 + 1.2 * this.biome.roadWetness,
       }),
     );
     // Custom GLSL Wet-Road Fresnel Puddle Reflections, Rain Ripples & Live Taillight Mirror
@@ -1770,6 +1914,7 @@ export class RaceRenderer {
       shader.uniforms.uPlayerBrake = this.roadUniforms.uPlayerBrake;
       shader.uniforms.uSpeed01 = this.roadUniforms.uSpeed01;
       shader.uniforms.uBackfire = this.roadUniforms.uBackfire;
+      shader.uniforms.uWetness = this.roadUniforms.uWetness;
 
       shader.vertexShader = shader.vertexShader
         .replace(
@@ -1795,14 +1940,15 @@ export class RaceRenderer {
           uniform float uPlayerBrake;
           uniform float uSpeed01;
           uniform float uBackfire;
+          uniform float uWetness;
           varying vec3 vWorldPos;
           varying vec2 vRoadUv;`,
         )
         .replace(
           "#include <opaque_fragment>",
           `
-          // Physically plausible wet tarmac Fresnel reflections modulated by real puddle roughness
-          float wetness = smoothstep(0.68, 0.14, roughnessFactor);
+          // Physically plausible wet tarmac Fresnel reflections modulated by biome wetness & real puddle roughness
+          float wetness = smoothstep(0.68, 0.14, roughnessFactor) * uWetness;
           vec3 viewDirW = normalize(cameraPosition - vWorldPos);
           float fresnel = pow(1.0 - clamp(viewDirW.y, 0.0, 1.0), 3.1);
 
@@ -1831,7 +1977,7 @@ export class RaceRenderer {
           float tailL = exp(-pow((across + 0.78) * 1.65, 2.0));
           float tailR = exp(-pow((across - 0.78) * 1.65, 2.0));
           float tailStrength = (0.38 + uPlayerBrake * 0.85) * behindMask * (tailL + tailR);
-          vec3 tailRefl = vec3(1.15, 0.07, 0.12) * tailStrength * (0.24 + 0.76 * wetness) * (0.35 + 0.65 * fresnel) * ripple;
+          vec3 tailRefl = vec3(1.15, 0.07, 0.12) * tailStrength * (0.24 + 0.76 * wetness) * (0.35 + 0.65 * fresnel) * ripple * (0.35 + 0.65 * uWetness);
 
           // Exhaust shift-backfire hot amber-blue tarmac flash right behind tailpipes
           float bfMask = smoothstep(-1.4, -2.3, along) * exp(-max(0.0, -along - 2.3) * 0.55) * exp(-across * across * 1.4);
@@ -1851,6 +1997,7 @@ export class RaceRenderer {
     this.trackDisposable(concretePbr.roughnessMap);
     const concreteMat = this.trackDisposable(
       new THREE.MeshStandardMaterial({
+        color: this.biome.barrierHex,
         map: concretePbr.map,
         roughnessMap: concretePbr.roughnessMap,
         roughness: 0.92,
@@ -1925,6 +2072,7 @@ export class RaceRenderer {
     this.trackDisposable(sidewalkPbr.roughnessMap);
     const sidewalkMat = this.trackDisposable(
       new THREE.MeshStandardMaterial({
+        color: this.biome.sidewalkHex,
         map: sidewalkPbr.map,
         roughnessMap: sidewalkPbr.roughnessMap,
         roughness: 0.85,
@@ -1996,9 +2144,9 @@ export class RaceRenderer {
     );
     const amberStudMat = this.trackDisposable(
       new THREE.MeshStandardMaterial({
-        color: 0xffc864,
-        emissive: new THREE.Color(0xff9f2e),
-        emissiveIntensity: 1.8,
+        color: this.biome.studAccentHex,
+        emissive: new THREE.Color(this.biome.studAccentHex),
+        emissiveIntensity: 1.85,
         roughness: 0.2,
       }),
     );
@@ -2510,15 +2658,17 @@ export class RaceRenderer {
 
     const samp: TrackSample = { ...this.scratchSample };
 
-    // Build start & finish architectural overhead gantries + authentic highway gantries
+    // Build start & finish architectural overhead gantries (+ highway exit signs in neon_city)
     const gantryPositions: { s: number; kind: "start" | "finish" | "sign"; signIdx: number }[] = [
       { s: START_OFFSET, kind: "start", signIdx: 0 },
       { s: START_OFFSET + this.raceDist, kind: "finish", signIdx: 0 },
     ];
-    let signCounter = 0;
-    for (let s = START_OFFSET + 230; s < START_OFFSET + this.raceDist - 180; s += 280) {
-      gantryPositions.push({ s, kind: "sign", signIdx: signCounter % signSpecs.length });
-      signCounter += 1;
+    if (this.biome.id === "neon_city") {
+      let signCounter = 0;
+      for (let s = START_OFFSET + 230; s < START_OFFSET + this.raceDist - 180; s += 280) {
+        gantryPositions.push({ s, kind: "sign", signIdx: signCounter % signSpecs.length });
+        signCounter += 1;
+      }
     }
 
     const span = ROAD_WIDTH + 3.2;
@@ -2600,7 +2750,9 @@ export class RaceRenderer {
       this.scene.add(grp);
     }
 
-    // Elevated Concrete & Steel Cross-Bridges (dramatic rhythm & architectural scale)
+    if (this.biome.id !== "neon_city") return;
+
+    // Elevated Concrete & Steel Cross-Bridges (dramatic rhythm & architectural scale in city)
     const bridgeParts: THREE.BufferGeometry[] = [
       boxGeo(86, 2.4, 9.6, 0, 13.4, 0), // main box girder deck
       boxGeo(86, 1.05, 0.45, 0, 15.1, -4.55), // parapet wall
@@ -2980,10 +3132,11 @@ export class RaceRenderer {
     this.scene.add(planters, palmTrunks, palmFronds, treeTrunks, treeCrowns);
   }
 
-  // ── Subtle Atmospheric Midnight Rain (Camera-Space Drizzle, Zero Car Trails) ─
+  // ── Multi-Biome Atmospheric Weather (Rain / Snow / Desert Dust / Spores / Stardust) ─
   private buildMidnightRain(): void {
-    if (this.reducedMotion) return;
-    const count = 380;
+    if (this.reducedMotion || this.biome.weather === "none") return;
+    const weather = this.biome.weather;
+    const count = weather === "snow" ? 420 : weather === "dust" ? 260 : weather === "spores" ? 280 : 380;
     this.rainCount = count;
     const positions = new Float32Array(count * 6);
     const seeds = new Float32Array(count * 4);
@@ -2992,18 +3145,43 @@ export class RaceRenderer {
       seeds[i * 4] = (rand() - 0.5) * 44; // local x
       seeds[i * 4 + 1] = rand() * 20; // local y
       seeds[i * 4 + 2] = (rand() - 0.5) * 52; // local z
-      seeds[i * 4 + 3] = 24 + rand() * 14; // fall speed m/s
+      if (weather === "snow") seeds[i * 4 + 3] = 3.2 + rand() * 2.8;
+      else if (weather === "dust") seeds[i * 4 + 3] = 4.5 + rand() * 5.0;
+      else if (weather === "spores") seeds[i * 4 + 3] = -(1.4 + rand() * 2.2); // rising bioluminescent spores
+      else if (weather === "stardust") seeds[i * 4 + 3] = 1.6 + rand() * 2.4;
+      else seeds[i * 4 + 3] = 24 + rand() * 14; // fast rainfall
     }
     const geo = this.trackDisposable(new THREE.BufferGeometry());
     geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
     this.rainPos = positions;
     this.rainSeeds = seeds;
 
+    const colorHex =
+      weather === "snow"
+        ? 0xf4fbff
+        : weather === "dust"
+          ? 0xf5cf96
+          : weather === "spores"
+            ? 0x4affd4
+            : weather === "stardust"
+              ? 0xb8d4ff
+              : 0xa6caf5;
+    const baseOpacity =
+      weather === "snow"
+        ? 0.62
+        : weather === "dust"
+          ? 0.28
+          : weather === "spores"
+            ? 0.55
+            : weather === "stardust"
+              ? 0.35
+              : 0.22;
+
     this.rainMat = this.trackDisposable(
       new THREE.LineBasicMaterial({
-        color: 0xa6caf5,
+        color: colorHex,
         transparent: true,
-        opacity: 0.2,
+        opacity: baseOpacity,
         depthWrite: false,
       }),
     );
@@ -3014,37 +3192,49 @@ export class RaceRenderer {
 
   private updateRain(dt: number): void {
     if (!this.rainLines || !this.rainPos || !this.rainSeeds || !this.rainMat) return;
+    const weather = this.biome.weather;
     const fade = 1 - this.tunnelFactor;
     this.rainLines.visible = fade > 0.04;
     if (!this.rainLines.visible) return;
-    this.rainMat.opacity = 0.2 * fade;
+    const baseOp =
+      weather === "snow" ? 0.62 : weather === "dust" ? 0.28 : weather === "spores" ? 0.55 : weather === "stardust" ? 0.35 : 0.22;
+    this.rainMat.opacity = baseOp * fade;
 
     const cx = this.camera.position.x;
     const cy = this.camera.position.y;
     const cz = this.camera.position.z;
     const pos = this.rainPos;
     const seeds = this.rainSeeds;
-    const streakLen = 0.85;
-    const windX = 0.18;
+
+    const streakY = weather === "rain" ? 0.85 : weather === "snow" ? 0.14 : weather === "spores" ? 0.16 : 0.08;
+    const streakX = weather === "dust" ? 0.95 : weather === "snow" ? 0.12 : weather === "rain" ? 0.18 : 0.08;
+    const streakZ = weather === "stardust" ? 0.55 : 0;
 
     for (let i = 0; i < this.rainCount; i += 1) {
       const si = i * 4;
-      let ly = seeds[si + 1] - seeds[si + 3] * dt;
-      if (ly < -3) ly += 22;
-      seeds[si + 1] = ly;
+      if (weather === "dust") {
+        seeds[si] += seeds[si + 3] * dt * 2.1;
+      } else {
+        let ly = seeds[si + 1] - seeds[si + 3] * dt;
+        if (ly < -3) ly += 22;
+        if (ly > 20) ly -= 22;
+        seeds[si + 1] = ly;
+        if (weather === "snow" || weather === "spores") {
+          seeds[si] += Math.sin(this.elapsed * 1.4 + i) * dt * 0.9;
+        }
+      }
 
-      // Wrap raindrops seamlessly in world space around the camera volume
       const wx = cx + ((((seeds[si] - cx) % 44) + 66) % 44) - 22;
-      const wy = cy + ly - 2;
+      const wy = cy + seeds[si + 1] - 2;
       const wz = cz + ((((seeds[si + 2] - cz) % 52) + 78) % 52) - 26;
 
       const pi = i * 6;
       pos[pi] = wx;
       pos[pi + 1] = wy;
       pos[pi + 2] = wz;
-      pos[pi + 3] = wx - windX;
-      pos[pi + 4] = wy + streakLen;
-      pos[pi + 5] = wz;
+      pos[pi + 3] = wx - streakX;
+      pos[pi + 4] = wy + streakY;
+      pos[pi + 5] = wz + streakZ;
     }
     const attr = this.rainLines.geometry.getAttribute("position") as THREE.BufferAttribute;
     attr.needsUpdate = true;
@@ -3313,11 +3503,15 @@ export class RaceRenderer {
     // Anchor sky dome horizontally so horizon stays infinite
     this.skyMesh.position.set(px, 0, pz);
 
-    // Move shadow-casting directional key light smoothly with player car
+    // Move shadow-casting directional key light smoothly with player car using biome sun/moon angle
     this.keyTarget.position.set(px, py, pz);
-    this.keyLight.position.set(px - 22, py + 42, pz + 18);
+    this.keyLight.position.set(
+      px + this.biome.keyOffset[0],
+      py + this.biome.keyOffset[1],
+      pz + this.biome.keyOffset[2],
+    );
 
-    // Update real player headlight SpotLights pointing down the wet road ahead
+    // Update real player headlight SpotLights pointing down the road ahead
     const sinH = Math.sin(player.heading);
     const cosH = Math.cos(player.heading);
     const cosP = Math.cos(player.roadPitch);
@@ -3352,7 +3546,7 @@ export class RaceRenderer {
     );
 
     // Recycle the two overhead streetlamp PointLights to the 2 lamps closest to player.s
-    if (this.lamps.length >= 2) {
+    if (this.lamps.length >= 2 && this.biome.overheadLampIntensity > 0) {
       let bestA = this.lamps[0];
       let bestB = this.lamps[1];
       let distA = Infinity;
@@ -3372,16 +3566,19 @@ export class RaceRenderer {
       }
       this.overheadLightA.position.set(bestA.x, bestA.y, bestA.z);
       this.overheadLightB.position.set(bestB.x, bestB.y, bestB.z);
-    }
 
-    // Smoothly transition tunnel ambience & feed live uniforms to wet-road, sky & filmic grade shaders
-    const targetTunnel = this.isInTunnel(player.s, -2) ? 1 : 0;
-    this.tunnelFactor = lerp(this.tunnelFactor, targetTunnel, 0.14);
-    const coolTone = this.tunnelFactor;
-    this.overheadLightA.color.setRGB(lerp(1.0, 0.86, coolTone), lerp(0.82, 0.93, coolTone), lerp(0.6, 1.0, coolTone));
-    this.overheadLightB.color.copy(this.overheadLightA.color);
-    this.overheadLightA.intensity = lerp(28, 36, coolTone);
-    this.overheadLightB.intensity = lerp(28, 36, coolTone);
+      const targetTunnel = this.isInTunnel(player.s, -2) ? 1 : 0;
+      this.tunnelFactor = lerp(this.tunnelFactor, targetTunnel, 0.14);
+      const coolTone = this.tunnelFactor;
+      this.overheadLightA.color.setRGB(lerp(1.0, 0.86, coolTone), lerp(0.82, 0.93, coolTone), lerp(0.6, 1.0, coolTone));
+      this.overheadLightB.color.copy(this.overheadLightA.color);
+      this.overheadLightA.intensity = lerp(this.biome.overheadLampIntensity, 36, coolTone);
+      this.overheadLightB.intensity = lerp(this.biome.overheadLampIntensity, 36, coolTone);
+    } else {
+      this.tunnelFactor = 0;
+      this.overheadLightA.intensity = 0;
+      this.overheadLightB.intensity = 0;
+    }
 
     const speed01 = clamp(player.v / 85, 0, 1.25);
     this.skyUniforms.uTime.value = this.elapsed;
@@ -3525,6 +3722,10 @@ export class RaceRenderer {
     this.updateDynamicLights();
     this.updateCamera(view, dt, this.elapsed, snap);
     this.updateRain(dt);
+    const player = this.cars[0];
+    if (player && this.meteors) {
+      this.meteors.update(dt, player.worldPos.x, player.worldPos.z);
+    }
 
     if (!this.contextLost) {
       if (this.composer && !this.isSoftwareGl) {

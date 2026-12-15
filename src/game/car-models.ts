@@ -12,7 +12,7 @@ import { CARS_BY_ID, clampColorIndex, type CarId, type CarSpec } from "@/lib/car
  * - `chassis` (child of `group`): sprung lofted bodywork, widebody overfenders,
  *   carbon aero splitters/diffusers/swan-neck GT wing, burnt-titanium exhausts
  *   with shift-backfire cones, rear louver engine bay, custom license plate,
- *   and LED lightbars — squats, dives, rolls, and absorbs pavement joints.
+ *   and LED lightbars, squatting, diving, rolling, and absorbing pavement joints.
  */
 
 export const WHEEL_COLORS: Record<CarId, string> = {

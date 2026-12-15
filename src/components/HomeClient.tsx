@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -39,6 +39,13 @@ import AuthPanel from "./AuthPanel";
 import HeroGameplayReel, { type ReelCue } from "./HeroGameplayReel";
 import Leaderboard from "./Leaderboard";
 import Logo from "./Logo";
+import {
+  AnimatedNumber,
+  Reveal,
+  ScrollProgressLine,
+  SpotlightButton,
+  TiltSurface,
+} from "./MotionEffects";
 
 export type HeaderAccount = { displayName: string; handle: string; avatarUrl: string | null };
 
@@ -283,33 +290,34 @@ export default function HomeClient({ board, account }: { board: BoardData; accou
   const nextLocked = getNextLockedCar(speedStats.bestWpm);
 
   return (
-    <div className="relative min-h-dvh overflow-x-hidden bg-[#05060b] text-slate-100">
+    <div className="relative min-h-dvh overflow-x-hidden bg-[#06070c] text-slate-100">
+      <ScrollProgressLine />
+
       {/* ── HERO WITH LIVE 4-SECOND 3-2-1 LOOPING GAMEPLAY REEL ──────────── */}
-      <section className="relative flex min-h-[min(100svh,840px)] flex-col overflow-hidden">
-        {/* Ambient fallback + live 3D 4-second looping gameplay background */}
+      <section className="relative flex min-h-[min(100svh,820px)] flex-col overflow-hidden">
         <div className="hero-fallback absolute inset-0" />
         <HeroGameplayReel paused={modal !== null} onCueChange={setReelCue} />
 
-        {/* Measured contrast scrim so foreground type & neon CTAs stay razor-sharp while live cars shine through */}
-        <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(102deg,rgba(5,6,11,0.92)_0%,rgba(5,6,11,0.74)_42%,rgba(5,6,11,0.34)_72%,rgba(5,6,11,0.62)_100%)]" />
-        <div className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-[#05060b]/85 to-transparent" />
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-40 bg-gradient-to-t from-[#05060b] via-[#05060b]/80 to-transparent" />
+        {/* Balanced contrast scrim */}
+        <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(102deg,rgba(6,7,12,0.93)_0%,rgba(6,7,12,0.76)_44%,rgba(6,7,12,0.36)_74%,rgba(6,7,12,0.66)_100%)]" />
+        <div className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-[#06070c]/88 to-transparent" />
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-36 bg-gradient-to-t from-[#06070c] via-[#06070c]/80 to-transparent" />
 
-        {/* Clean 3-zone top bar */}
+        {/* Top Navigation */}
         <header className="relative z-20 mx-auto flex w-full max-w-7xl items-center justify-between gap-8 px-5 py-4 sm:px-8 sm:py-5">
           <Link href="/" aria-label="SPEEDRACER home" className="shrink-0">
             <Logo size="md" />
           </Link>
 
-          <nav className="hidden items-center gap-7 text-sm font-medium text-white/75 md:flex">
+          <nav className="hidden items-center gap-7 text-sm font-medium text-white/70 md:flex">
             <a className="whitespace-nowrap transition hover:text-white" href="#garage">
               Garage
             </a>
             <a className="whitespace-nowrap transition hover:text-white" href="#modes">
-              Race Modes
+              Modes
             </a>
             <a className="whitespace-nowrap transition hover:text-white" href="#leaderboard">
-              Records
+              Leaderboard
             </a>
             <button
               type="button"
@@ -333,69 +341,64 @@ export default function HomeClient({ board, account }: { board: BoardData; accou
           </div>
         </header>
 
-        {/* Above-the-fold 2-column hero: left headline + BOTH neon CTAs immediately visible; right 100% FREE focal showcase */}
-        <div className="relative z-10 mx-auto flex w-full max-w-7xl flex-1 items-center px-5 pb-10 pt-4 sm:px-8 sm:pb-12">
+        {/* Hero Main Grid */}
+        <div className="relative z-10 mx-auto flex w-full max-w-7xl flex-1 items-center px-5 pb-10 pt-3 sm:px-8 sm:pb-12">
           <div className="grid w-full items-center gap-10 lg:grid-cols-[1.18fr_0.82fr] lg:gap-12">
             {/* Left column */}
             <div className="max-w-2xl">
-              <p className="kicker animate-rise text-ice" style={{ animationDelay: "30ms" }}>
-                Midnight Street Typing League
+              <p className="animate-rise text-xs font-semibold tracking-[0.14em] uppercase text-[#22d3ee]" style={{ animationDelay: "30ms" }}>
+                3D Typing Racing
               </p>
 
               <h1
-                className="animate-rise mt-3 font-brand text-[clamp(2.8rem,5.2vw,4.85rem)] font-bold italic uppercase leading-[0.94] tracking-[-0.02em] text-balance"
-                style={{ animationDelay: "90ms" }}
+                className="animate-rise mt-3 font-display text-[clamp(2.85rem,5.4vw,4.75rem)] font-extrabold leading-[0.98] tracking-[-0.04em] text-balance"
+                style={{ animationDelay: "80ms" }}
               >
-                <span className="block text-white drop-shadow-[0_4px_24px_rgba(0,0,0,0.55)]">Type Fast.</span>
-                <span className="block bg-gradient-to-r from-[#ff2d7a] via-[#ff7a18] to-[#ffe14d] bg-clip-text text-transparent drop-shadow-[0_0_32px_rgba(255,45,122,0.45)]">
-                  Drive Faster.
+                <span className="block text-white">Type fast.</span>
+                <span className="block bg-gradient-to-r from-[#ff2e5b] via-[#ff6b2b] to-[#facc15] bg-clip-text text-transparent">
+                  Drive faster.
                 </span>
               </h1>
 
               <p
-                className="animate-rise mt-4 max-w-xl text-base leading-relaxed text-white/75"
-                style={{ animationDelay: "150ms" }}
+                className="animate-rise mt-4 max-w-lg text-[15px] leading-relaxed text-slate-300/90 sm:text-base"
+                style={{ animationDelay: "130ms" }}
               >
-                Widebody supercars tearing down a rain-drenched midnight expressway. Every clean keystroke surges you
-                ahead of adaptive AI rivals, or share one link to launch live against friends.
+                Every clean letter pushes your car ahead. Race adaptive opponents solo or send a link to play live with friends.
               </p>
 
-              {/* Both primary buttons immediately visible above the fold with electric neon aura */}
+              {/* Both main CTAs immediately visible above the fold with JS spotlight + glow */}
               <div
-                className="animate-rise mt-7 flex flex-wrap items-center gap-4"
-                style={{ animationDelay: "210ms" }}
+                className="animate-rise mt-7 flex flex-wrap items-center gap-3.5"
+                style={{ animationDelay: "180ms" }}
               >
-                <span className="neon-aura-heat w-full sm:w-auto">
-                  <button
-                    type="button"
-                    disabled={launching}
-                    className="btn btn-heat btn-lg w-full sm:w-auto"
-                    onClick={() => startSolo()}
-                  >
-                    <PlayIcon />
-                    {launching ? "Launching..." : "Race vs Computer"}
-                  </button>
-                </span>
+                <SpotlightButton
+                  type="button"
+                  disabled={launching}
+                  className="btn btn-heat btn-lg w-full sm:w-auto"
+                  onClick={() => startSolo()}
+                >
+                  <PlayIcon />
+                  <span>{launching ? "Starting..." : "Race vs Computer"}</span>
+                </SpotlightButton>
 
-                <span className="neon-aura-ice w-full sm:w-auto">
-                  <button
-                    type="button"
-                    className="btn btn-ice btn-lg w-full sm:w-auto"
-                    onClick={() => openModal("multi")}
-                  >
-                    <InviteIcon />
-                    Multiplayer Invite
-                  </button>
-                </span>
+                <SpotlightButton
+                  type="button"
+                  className="btn btn-ice btn-lg w-full sm:w-auto"
+                  onClick={() => openModal("multi")}
+                >
+                  <InviteIcon />
+                  <span>Play with Friends</span>
+                </SpotlightButton>
               </div>
 
-              {/* Clean unboxed inline pace summary + settings shortcut */}
+              {/* Clean inline pace summary + settings shortcut */}
               <div
-                className="animate-rise mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-white/65"
-                style={{ animationDelay: "250ms" }}
+                className="animate-rise mt-4 flex flex-wrap items-center gap-x-3.5 gap-y-2 text-sm text-white/60"
+                style={{ animationDelay: "220ms" }}
               >
                 <span>
-                  Solo setup:{" "}
+                  Current pace:{" "}
                   <strong className="font-semibold text-white">
                     {paceMode === "adaptive" ? adaptive.badge : `${DIFFICULTIES[paceMode].label} · ${rivals} AI`}
                   </strong>
@@ -406,57 +409,55 @@ export default function HomeClient({ board, account }: { board: BoardData; accou
                 <button
                   type="button"
                   onClick={() => openModal("settings")}
-                  className="inline-flex items-center gap-1.5 font-medium text-ice transition hover:text-white"
+                  className="inline-flex items-center gap-1.5 font-medium text-[#22d3ee] transition hover:text-white"
                 >
                   <SettingsIcon />
-                  <span>Customize rivals</span>
+                  <span>Change settings</span>
                 </button>
               </div>
 
-              {/* Compact, high-contrast tabular stats row */}
+              {/* Compact tabular stats row */}
               <div
                 className="animate-rise mt-7 grid max-w-xl grid-cols-2 gap-x-6 gap-y-4 border-t border-white/12 pt-5 sm:grid-cols-4"
-                style={{ animationDelay: "300ms" }}
+                style={{ animationDelay: "270ms" }}
               >
-                <HeroStat label="Runs Logged" value={stats.totalRaces > 0 ? stats.totalRaces.toLocaleString("en-US") : "0"} />
-                <HeroStat label="Top WPM" value={stats.bestWpm > 0 ? `${stats.bestWpm}` : "0"} />
-                <HeroStat label="Ranked Drivers" value={stats.racers > 0 ? stats.racers.toLocaleString("en-US") : "0"} />
-                <HeroStat label="Cars Unlocked" value={`${unlockedCars.length}/6`} />
+                <HeroStat label="Races" value={<AnimatedNumber value={stats.totalRaces} format />} />
+                <HeroStat label="Top WPM" value={<AnimatedNumber value={stats.bestWpm} />} />
+                <HeroStat label="Drivers" value={<AnimatedNumber value={stats.racers} format />} />
+                <HeroStat label="Cars Ready" value={`${unlockedCars.length}/6`} />
               </div>
             </div>
 
-            {/* Right column: Big, bold "100% FREE" centerpiece + live 3-2-1-GO reel sync */}
+            {/* Right column: Bold 100% FREE centerpiece + live 3-2-1-GO reel sync */}
             <div
               className="animate-rise flex flex-col items-start lg:items-end lg:text-right"
-              style={{ animationDelay: "180ms" }}
+              style={{ animationDelay: "160ms" }}
             >
               <div className="relative">
-                {/* Ambient neon glow behind 100% FREE */}
                 <div
-                  className="pointer-events-none absolute -inset-10 rounded-full bg-[radial-gradient(circle,rgba(34,229,255,0.22)_0%,rgba(255,45,122,0.16)_48%,transparent_72%)] blur-2xl"
+                  className="pointer-events-none absolute -inset-12 rounded-full bg-[radial-gradient(circle,rgba(34,211,238,0.16)_0%,rgba(255,46,91,0.14)_48%,transparent_72%)] blur-2xl"
                   aria-hidden="true"
                 />
 
                 <div className="relative">
-                  <p className="font-brand text-[clamp(4.4rem,8.4vw,7.4rem)] font-bold italic leading-[0.84] tracking-[-0.04em] text-white drop-shadow-[0_0_38px_rgba(34,229,255,0.45)] tabular-nums">
-                    100<span className="text-ice">%</span>
+                  <p className="font-display text-[clamp(4.4rem,8.4vw,7.2rem)] font-extrabold leading-[0.86] tracking-[-0.05em] text-white tabular-nums">
+                    100<span className="text-[#22d3ee]">%</span>
                   </p>
-                  <p className="mt-1 font-brand text-[clamp(3.2rem,6vw,5.4rem)] font-bold italic uppercase leading-[0.86] tracking-[0.02em] bg-gradient-to-r from-[#ff2d7a] via-[#ff7a18] to-[#ffe14d] bg-clip-text text-transparent drop-shadow-[0_0_36px_rgba(255,45,122,0.65)]">
+                  <p className="mt-1 font-display text-[clamp(3.1rem,5.8vw,5.1rem)] font-extrabold uppercase leading-[0.88] tracking-[-0.03em] bg-gradient-to-r from-[#ff2e5b] via-[#ff6b2b] to-[#facc15] bg-clip-text text-transparent">
                     FREE
                   </p>
                 </div>
 
-                <p className="relative mt-4 text-sm font-medium text-white/85 sm:text-[15px]">
-                  No paywalls · No downloads · Play instantly in browser
+                <p className="relative mt-4 text-sm font-medium text-white/80 sm:text-[15px]">
+                  Play right in your browser. No downloads or sign-up.
                 </p>
 
-                {/* Live synced 3 · 2 · 1 · GO! indicator matching the looping 3D race background */}
-                <div className="relative mt-5 inline-flex items-center gap-3 border-t border-white/15 pt-3.5 text-xs font-semibold uppercase tracking-[0.16em] text-white/55">
-                  <span>Live Loop</span>
+                <div className="relative mt-5 inline-flex items-center gap-3 border-t border-white/15 pt-3.5 text-xs font-medium text-white/55">
+                  <span>Live preview</span>
                   <span aria-hidden="true" className="text-white/25">
                     ·
                   </span>
-                  <div className="flex items-center gap-2.5 font-brand text-sm font-bold italic tabular-nums">
+                  <div className="flex items-center gap-2.5 font-mono text-sm font-bold tabular-nums">
                     {CUE_SEQUENCE.map((step) => {
                       const active = reelCue === step;
                       return (
@@ -465,8 +466,8 @@ export default function HomeClient({ board, account }: { board: BoardData; accou
                           className={`transition-all duration-150 ${
                             active
                               ? step === "GO!"
-                                ? "scale-110 text-ice drop-shadow-[0_0_14px_rgba(34,229,255,0.9)]"
-                                : "scale-110 text-heat drop-shadow-[0_0_14px_rgba(255,45,122,0.85)]"
+                                ? "scale-110 text-[#22d3ee] drop-shadow-[0_0_12px_rgba(34,211,238,0.85)]"
+                                : "scale-110 text-[#ff2e5b] drop-shadow-[0_0_12px_rgba(255,46,91,0.85)]"
                               : "text-white/30"
                           }`}
                         >
@@ -483,52 +484,58 @@ export default function HomeClient({ board, account }: { board: BoardData; accou
       </section>
 
       {/* ── CORE HIGHLIGHTS ──────────────────────────────────────────────── */}
-      <section className="relative border-y border-white/8 bg-[#070912] py-12">
-        <div className="mx-auto grid w-full max-w-7xl gap-5 px-5 sm:grid-cols-2 sm:px-8 lg:grid-cols-4">
+      <section className="relative border-y border-white/8 bg-[#080a12] py-12">
+        <div className="mx-auto grid w-full max-w-7xl gap-4 px-5 sm:grid-cols-2 sm:px-8 lg:grid-cols-4">
           {[
             {
-              title: "Adaptive AI Pace",
-              body: "Starts approachable at 28 WPM and automatically scales rival speeds to match your rolling average.",
+              title: "Adaptive rivals",
+              body: "Starts at 28 WPM and adjusts to match your average speed.",
               icon: <TrackIcon />,
             },
             {
-              title: "WPM Car Unlocks",
-              body: "Unlock faster supercars by hitting real milestones: 40 WPM for the R8, 55 for the GT3 RS, 70 for the 720S, and 85 for the SVJ.",
+              title: "WPM unlocks",
+              body: "Hit 40, 55, 70, and 85 WPM to open every car in the garage.",
               icon: <LockIcon />,
             },
             {
-              title: "Precision Typing Lock",
-              body: "Wrong keys trigger hard braking and flash red—clean streaks keep your turbo spooled and shifting.",
+              title: "Strict typing",
+              body: "Miss a letter and your car brakes until you correct it.",
               icon: <FlagIcon />,
             },
             {
-              title: "Live Engine Audio",
-              body: "Synthesized exhaust note, crisp gear shifts, turbo spool, and finish-line stadium audio built in.",
+              title: "Dynamic worlds & audio",
+              body: "Random maps from desert to space with rotating phonk tracks.",
               icon: <WaveIcon />,
             },
-          ].map((item) => (
-            <div key={item.title} className="flex gap-3.5 rounded-2xl border border-white/8 bg-white/[0.02] p-5">
-              <span className="mt-0.5 shrink-0 text-heat">{item.icon}</span>
-              <div>
-                <h3 className="font-brand text-base font-bold uppercase tracking-[0.02em] text-white">{item.title}</h3>
-                <p className="mt-1.5 text-sm leading-relaxed text-white/60">{item.body}</p>
+          ].map((item, idx) => (
+            <Reveal key={item.title} delay={idx * 0.05}>
+              <div className="flex h-full gap-3.5 rounded-2xl border border-white/8 bg-white/[0.02] p-5 transition duration-200 hover:border-white/16 hover:bg-white/[0.035]">
+                <span className="mt-0.5 shrink-0 text-[#ff2e5b]">{item.icon}</span>
+                <div>
+                  <h3 className="font-display text-base font-semibold text-white">{item.title}</h3>
+                  <p className="mt-1 text-sm leading-relaxed text-white/60">{item.body}</p>
+                </div>
               </div>
-            </div>
+            </Reveal>
           ))}
         </div>
       </section>
 
       {/* ── GARAGE: HORIZONTAL SHOWROOM SLIDER WITH REAL CAR PHOTOS ──────── */}
       <section id="garage" className="relative scroll-mt-4 py-18 sm:py-22">
-        <div className="pointer-events-none absolute left-1/2 top-0 h-[400px] w-[820px] -translate-x-1/2 rounded-full bg-[radial-gradient(ellipse,rgba(255,45,122,0.1),transparent_65%)]" />
+        <div className="pointer-events-none absolute left-1/2 top-0 h-[380px] w-[780px] -translate-x-1/2 rounded-full bg-[radial-gradient(ellipse,rgba(255,46,91,0.08),transparent_65%)]" />
         <div className="relative mx-auto w-full max-w-7xl px-5 sm:px-8">
-          <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-end">
-            <div>
-              <p className="kicker text-ice">01. Choose Your Machine</p>
-              <h2 className="mt-2 font-brand text-[clamp(2rem,3.8vw,3.2rem)] font-bold italic uppercase leading-[0.95] text-white text-balance">
-                Slide the Garage. <span className="text-heat text-glow-heat">Earn the Keys.</span>
-              </h2>
-            </div>
+          <Reveal>
+            <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-end">
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[#22d3ee]">Garage</p>
+                <h2 className="mt-2 font-display text-[clamp(2rem,3.6vw,3rem)] font-bold leading-[1.02] tracking-[-0.03em] text-white text-balance">
+                  Pick your car.
+                </h2>
+                <p className="mt-2 max-w-md text-sm text-white/60 sm:text-[15px]">
+                  Two cars are ready right away. Beat faster WPM targets to open the rest.
+                </p>
+              </div>
 
             <div className="flex flex-wrap items-center gap-3">
               <div className="rounded-xl border border-white/10 bg-white/[0.03] px-4 py-2.5">
@@ -569,26 +576,27 @@ export default function HomeClient({ board, account }: { board: BoardData; accou
                 </button>
               </div>
             </div>
-          </div>
+            </div>
+          </Reveal>
 
           {/* WPM Unlock Milestone Progress Bar */}
           <div className="mt-6 rounded-2xl border border-white/10 bg-[#090c16] p-4 sm:px-6 sm:py-5">
             <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
               <span className="font-semibold text-white">
-                Garage Progression · {unlockedCars.length} of {CARS.length} Unlocked
+                Garage · {unlockedCars.length} of {CARS.length} unlocked
               </span>
               <span className="text-white/65">
                 {nextLocked ? (
                   <>
-                    Next unlock:{" "}
+                    Next:{" "}
                     <strong className="text-white">
                       {nextLocked.brand} {nextLocked.name}
                     </strong>{" "}
-                    at <strong className="text-heat">{nextLocked.unlockWpm} WPM</strong> (
-                    {Math.max(1, nextLocked.unlockWpm - speedStats.bestWpm)} WPM to go)
+                    at <strong className="text-[#ff2e5b]">{nextLocked.unlockWpm} WPM</strong> (
+                    {Math.max(1, nextLocked.unlockWpm - speedStats.bestWpm)} to go)
                   </>
                 ) : (
-                  <strong className="text-gold">All 6 supercars unlocked. You own the garage.</strong>
+                  <strong className="text-gold">All 6 cars unlocked.</strong>
                 )}
               </span>
             </div>
@@ -711,58 +719,61 @@ export default function HomeClient({ board, account }: { board: BoardData; accou
               in <span className="text-white">{car.colors[clampColorIndex(carId, colorIndex)].name}</span> ·{" "}
               {car.specs.power} · {car.specs.zeroTo100} (0–100) · {car.specs.drivetrain}
             </p>
-            <span className="neon-aura-heat shrink-0">
-              <button type="button" className="btn btn-heat btn-sm" onClick={() => startSolo()}>
-                Race This Car
-              </button>
-            </span>
+            <SpotlightButton type="button" className="btn btn-heat btn-sm shrink-0" onClick={() => startSolo()}>
+              Race this car
+            </SpotlightButton>
           </div>
         </div>
       </section>
 
       {/* ── MODES ────────────────────────────────────────────────────────── */}
-      <section id="modes" className="relative scroll-mt-4 border-y border-white/8 bg-[linear-gradient(180deg,#070912_0%,#05060b_100%)] py-18 sm:py-22">
+      <section id="modes" className="relative scroll-mt-4 border-y border-white/8 bg-[linear-gradient(180deg,#080a12_0%,#06070c_100%)] py-18 sm:py-22">
         <div className="mx-auto w-full max-w-7xl px-5 sm:px-8">
-          <p className="kicker text-ice">02. Race Modes</p>
-          <div className="mt-2 flex flex-col justify-between gap-5 md:flex-row md:items-end">
-            <h2 className="font-brand text-[clamp(2rem,3.8vw,3.2rem)] font-bold italic uppercase leading-[0.95] text-white text-balance">
-              Two Ways to <span className="text-heat text-glow-heat">Settle It.</span>
-            </h2>
-            <p className="max-w-md text-sm leading-relaxed text-white/60 sm:text-[15px]">
-              Same wet midnight highway, same precision rules. Race adaptive AI rivals solo or send an invite link to
-              launch live with friends.
-            </p>
-          </div>
+          <Reveal>
+            <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[#22d3ee]">Modes</p>
+            <div className="mt-2 flex flex-col justify-between gap-4 md:flex-row md:items-end">
+              <h2 className="font-display text-[clamp(2rem,3.6vw,3rem)] font-bold leading-[1.02] tracking-[-0.03em] text-white text-balance">
+                Two ways to race.
+              </h2>
+              <p className="max-w-md text-sm leading-relaxed text-white/60 sm:text-[15px]">
+                Jump straight into solo runs or host a private lobby for your friends.
+              </p>
+            </div>
+          </Reveal>
 
           <div className="mt-9 grid gap-5 lg:grid-cols-2">
-            <ModePanel
-              tone="heat"
-              index="01"
-              eyebrow="Solo · Adaptive AI Rivals"
-              title="Night Sprint"
-              copy="Launches immediately against rivals calibrated to your rolling average WPM—starts friendly and climbs as you sharpen your speed."
-              bullets={[
-                "Starts at Easy (28 WPM) and adapts dynamically after every run",
-                "Hit 40, 55, 70, and 85 WPM to unlock every supercar in the garage",
-                "Every completed run logs automatically to the permanent board",
-              ]}
-              cta="Race vs Computer"
-              onClick={() => startSolo()}
-            />
-            <ModePanel
-              tone="ice"
-              index="02"
-              eyebrow="Multiplayer · Private Invite Link"
-              title="Grid Call"
-              copy="Open a private grid and drop the link to friends. Once every seat locks in, the lights count down three, two, one simultaneously."
-              bullets={[
-                "Instant browser link—no sign-ups or room codes needed",
-                "Two to four drivers racing side-by-side on identical text",
-                "One-click rematch keeps the entire crew on the same grid",
-              ]}
-              cta="Open Private Grid"
-              onClick={() => openModal("multi")}
-            />
+            <Reveal delay={0.05}>
+              <ModePanel
+                tone="heat"
+                index="01"
+                eyebrow="Solo"
+                title="Race vs Computer"
+                copy="Starts right away against rivals matched to your recent typing speed."
+                bullets={[
+                  "Starts at 28 WPM and adjusts automatically after each run",
+                  "Reach 40, 55, 70, and 85 WPM to unlock every car",
+                  "Clean finishes save directly to the leaderboard",
+                ]}
+                cta="Start Solo Race"
+                onClick={() => startSolo()}
+              />
+            </Reveal>
+            <Reveal delay={0.12}>
+              <ModePanel
+                tone="ice"
+                index="02"
+                eyebrow="Multiplayer"
+                title="Private Lobby"
+                copy="Open a room and drop the link to friends. Everyone starts on the same countdown."
+                bullets={[
+                  "Shareable link with no account required",
+                  "Two to four players racing on the exact same text",
+                  "One-click rematch keeps the room together",
+                ]}
+                cta="Create Private Room"
+                onClick={() => openModal("multi")}
+              />
+            </Reveal>
           </div>
         </div>
       </section>
@@ -770,18 +781,19 @@ export default function HomeClient({ board, account }: { board: BoardData; accou
       {/* ── LEADERBOARD ──────────────────────────────────────────────────── */}
       <section id="leaderboard" className="relative scroll-mt-4 py-18 sm:py-22">
         <div className="mx-auto w-full max-w-7xl px-5 sm:px-8">
-          <div className="flex flex-col justify-between gap-5 md:flex-row md:items-end">
-            <div>
-              <p className="kicker text-ice">03. Records</p>
-              <h2 className="mt-2 font-brand text-[clamp(2rem,3.8vw,3.2rem)] font-bold italic uppercase leading-[0.95] text-white text-balance">
-                The Board is <span className="text-heat text-glow-heat">Permanent.</span>
-              </h2>
+          <Reveal>
+            <div className="flex flex-col justify-between gap-4 md:flex-row md:items-end">
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[#22d3ee]">Leaderboard</p>
+                <h2 className="mt-2 font-display text-[clamp(2rem,3.6vw,3rem)] font-bold leading-[1.02] tracking-[-0.03em] text-white text-balance">
+                  Fastest runs.
+                </h2>
+              </div>
+              <p className="max-w-md text-sm leading-relaxed text-white/60 sm:text-[15px]">
+                Every finished race counts. Sign in anytime to sync your profile across devices.
+              </p>
             </div>
-            <p className="max-w-md text-sm leading-relaxed text-white/60 sm:text-[15px]">
-              Signed in or guest, every clean finish counts. Track peak WPM, accuracy, and wins—sign in to carry one
-              profile across devices.
-            </p>
-          </div>
+          </Reveal>
 
           <Leaderboard
             allTime={board.allTime}
@@ -796,24 +808,23 @@ export default function HomeClient({ board, account }: { board: BoardData; accou
       </section>
 
       {/* ── FOOTER ───────────────────────────────────────────────────────── */}
-      <footer className="border-t border-white/8 bg-[#04050a] py-12">
-        <div className="mx-auto flex w-full max-w-7xl flex-col gap-8 px-5 sm:px-8 md:flex-row md:items-start md:justify-between">
+      <footer className="border-t border-white/8 bg-[#05060b] py-12">
+        <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-5 sm:px-8 md:flex-row md:items-center md:justify-between">
           <div className="max-w-md">
             <Logo size="md" />
-            <p className="mt-3 text-xs leading-relaxed text-white/45">
-              SPEEDRACER is a 100% free independent browser racing project. Not affiliated with or endorsed by any
-              vehicle manufacturer.
+            <p className="mt-2.5 text-xs leading-relaxed text-white/45">
+              Free browser typing racing game. Independent project, not affiliated with any automaker.
             </p>
           </div>
           <div className="flex flex-wrap gap-x-7 gap-y-2 text-sm font-medium text-white/60">
             <button type="button" className="transition hover:text-white" onClick={() => startSolo()}>
-              Race vs Computer
+              Solo Race
             </button>
             <button type="button" className="transition hover:text-white" onClick={() => openModal("settings")}>
-              Race Settings
+              Settings
             </button>
             <button type="button" className="transition hover:text-white" onClick={() => openModal("multi")}>
-              Multiplayer Invite
+              Private Lobby
             </button>
             <a className="transition hover:text-white" href="#garage">
               Garage
@@ -853,9 +864,9 @@ export default function HomeClient({ board, account }: { board: BoardData; accou
             {modal === "settings" ? (
               <div className="relative space-y-5">
                 <div>
-                  <p className="kicker text-heat">Race Settings</p>
-                  <h2 id="race-modal-title" className="mt-1.5 font-brand text-3xl font-bold italic uppercase leading-none text-white">
-                    Tune Your <span className="text-heat">Run.</span>
+                  <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[#ff2e5b]">Settings</p>
+                  <h2 id="race-modal-title" className="mt-1.5 font-display text-2xl font-bold tracking-[-0.025em] text-white sm:text-3xl">
+                    Solo race setup
                   </h2>
                 </div>
 
@@ -969,13 +980,12 @@ export default function HomeClient({ board, account }: { board: BoardData; accou
               </div>
             ) : (
               <div className="relative">
-                <p className="kicker text-ice">Private Multiplayer Grid</p>
-                <h2 id="race-modal-title" className="mt-2 font-brand text-3xl font-bold italic uppercase leading-tight text-white sm:text-4xl">
-                  Call Your <span className="text-heat">Crew.</span>
+                <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[#22d3ee]">Private Lobby</p>
+                <h2 id="race-modal-title" className="mt-1.5 font-display text-2xl font-bold tracking-[-0.025em] text-white sm:text-3xl">
+                  Invite friends
                 </h2>
-                <p className="mt-3 text-sm leading-relaxed text-white/65">
-                  Get a private invite link to share. When your friends join and fill the grid, the lights count down
-                  three, two, one simultaneously on every screen.
+                <p className="mt-2.5 text-sm leading-relaxed text-white/60">
+                  Create a room link to share. Once everyone joins, the countdown starts together on every screen.
                 </p>
 
                 <label htmlFor="multi-name" className="mt-5 block text-xs font-semibold uppercase tracking-[0.14em] text-white/60">
@@ -1034,8 +1044,8 @@ export default function HomeClient({ board, account }: { board: BoardData; accou
                 </div>
                 <p className="mt-3 text-xs leading-relaxed text-white/55">
                   {capacity === 2
-                    ? "You and one friend. The countdown fires the moment they lock in."
-                    : `You plus up to ${capacity - 1} friends. Launch automatically when full or start early once two cars join.`}
+                    ? "You and one friend. Starts automatically when they join."
+                    : `Up to ${capacity} players. Starts when full or as soon as two players are ready.`}
                 </p>
 
                 {modalError ? (
@@ -1044,16 +1054,16 @@ export default function HomeClient({ board, account }: { board: BoardData; accou
                   </p>
                 ) : null}
 
-                <button
+                <SpotlightButton
                   type="button"
                   onClick={() => void createGrid()}
                   disabled={creating || !ready}
                   className="btn btn-heat btn-lg btn-block mt-5"
                 >
-                  {creating ? "Opening Grid..." : "Create Private Grid"}
-                </button>
+                  {creating ? "Creating Room..." : "Create Invite Link"}
+                </SpotlightButton>
                 <p className="mt-3 text-center text-xs text-white/45">
-                  100% free invite link · No sign-up needed
+                  Free browser room · No sign-up required
                 </p>
               </div>
             )}
@@ -1142,11 +1152,11 @@ function WaveIcon() {
   );
 }
 
-function HeroStat({ label, value }: { label: string; value: string }) {
+function HeroStat({ label, value }: { label: string; value: ReactNode }) {
   return (
     <div>
-      <p className="font-brand text-2xl font-bold leading-none text-white sm:text-3xl tabular-nums">{value}</p>
-      <p className="mt-1.5 text-xs font-medium text-white/55">{label}</p>
+      <p className="font-display text-2xl font-bold leading-none text-white sm:text-3xl tabular-nums">{value}</p>
+      <p className="mt-1.5 text-xs font-medium text-white/50">{label}</p>
     </div>
   );
 }
@@ -1157,11 +1167,11 @@ function StatBar({ label, value }: { label: string; value: number }) {
       <span className="w-[62px] text-xs font-medium text-white/55">{label}</span>
       <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-white/10">
         <span
-          className="block h-full rounded-full bg-gradient-to-r from-heat via-ember to-gold"
+          className="block h-full rounded-full bg-gradient-to-r from-[#ff2e5b] via-[#ff6b2b] to-[#facc15]"
           style={{ width: `${Math.max(8, Math.min(100, value))}%` }}
         />
       </span>
-      <span className="w-7 text-right font-brand text-sm font-bold leading-none text-white/85 tabular-nums">{value}</span>
+      <span className="w-7 text-right font-mono text-xs font-semibold leading-none text-white/85 tabular-nums">{value}</span>
     </div>
   );
 }
@@ -1189,15 +1199,16 @@ function CarCard({
   const unlockPct = car.unlockWpm <= 0 ? 100 : Math.max(0, Math.min(100, Math.round((bestWpm / car.unlockWpm) * 100)));
 
   return (
-    <article
-      className={`group relative flex h-full flex-col overflow-hidden rounded-2xl border bg-[#090c15] transition duration-300 ${
-        selected
-          ? "-translate-y-0.5 border-heat shadow-[0_0_52px_-18px_rgba(255,45,122,0.8)]"
-          : unlocked
-            ? "border-white/10 hover:-translate-y-0.5 hover:border-white/25"
-            : "border-white/8 opacity-90 hover:border-amber-400/40"
-      }`}
-    >
+    <TiltSurface maxTilt={3.5}>
+      <article
+        className={`group relative flex h-full flex-col overflow-hidden rounded-2xl border bg-[#0a0d16] transition duration-300 ${
+          selected
+            ? "border-[#ff2e5b] shadow-[0_0_48px_-18px_rgba(255,46,91,0.75)]"
+            : unlocked
+              ? "border-white/10 hover:border-white/25"
+              : "border-white/8 opacity-90 hover:border-amber-400/40"
+        }`}
+      >
       <button
         type="button"
         onClick={onSelect}
@@ -1308,15 +1319,16 @@ function CarCard({
         <div className="mt-4 flex items-end justify-between gap-2 border-t border-white/10 pt-3.5">
           <div>
             <p className="text-xs text-white/45">Power</p>
-            <p className="font-brand text-base font-bold leading-tight text-white tabular-nums">{car.specs.power}</p>
+            <p className="font-display text-base font-semibold leading-tight text-white tabular-nums">{car.specs.power}</p>
           </div>
           <div className="text-right">
             <p className="text-xs text-white/45">0–100 km/h</p>
-            <p className="font-brand text-base font-bold leading-tight text-white tabular-nums">{car.specs.zeroTo100}</p>
+            <p className="font-display text-base font-semibold leading-tight text-white tabular-nums">{car.specs.zeroTo100}</p>
           </div>
         </div>
       </div>
-    </article>
+      </article>
+    </TiltSurface>
   );
 }
 
@@ -1341,44 +1353,50 @@ function ModePanel({
 }) {
   const heat = tone === "heat";
   return (
-    <div
-      className={`diag-lines relative overflow-hidden rounded-3xl border p-6 sm:p-8 ${
-        heat
-          ? "border-heat/25 bg-[linear-gradient(140deg,rgba(255,45,122,0.14)_0%,rgba(11,13,22,0.92)_46%,rgba(7,8,15,0.96)_100%)]"
-          : "border-ice/25 bg-[linear-gradient(140deg,rgba(34,229,255,0.12)_0%,rgba(11,13,22,0.92)_46%,rgba(7,8,15,0.96)_100%)]"
-      }`}
-    >
-      <span
-        className={`pointer-events-none absolute -right-3 -top-6 font-brand text-[8rem] font-bold leading-none sm:text-[10rem] ${
-          heat ? "text-heat/10" : "text-ice/10"
+    <TiltSurface maxTilt={2.4}>
+      <div
+        className={`relative h-full overflow-hidden rounded-3xl border p-6 sm:p-8 ${
+          heat
+            ? "border-[#ff2e5b]/25 bg-[linear-gradient(145deg,rgba(255,46,91,0.12)_0%,rgba(12,15,24,0.94)_46%,rgba(8,10,16,0.98)_100%)]"
+            : "border-[#22d3ee]/25 bg-[linear-gradient(145deg,rgba(34,211,238,0.1)_0%,rgba(12,15,24,0.94)_46%,rgba(8,10,16,0.98)_100%)]"
         }`}
-        aria-hidden="true"
       >
-        {index}
-      </span>
-      <div className="relative max-w-md">
-        <p className={`kicker ${heat ? "text-heat" : "text-ice"}`}>{eyebrow}</p>
-        <h3 className="mt-2 font-brand text-3xl font-bold italic uppercase leading-tight text-white sm:text-4xl">
-          {title}
-        </h3>
-        <p className="mt-3 text-sm leading-relaxed text-white/65 sm:text-[15px]">{copy}</p>
-        <ul className="mt-5 space-y-2.5">
-          {bullets.map((bullet) => (
-            <li key={bullet} className="flex gap-2.5 text-sm leading-snug text-white/75">
-              <span className={heat ? "text-heat" : "text-ice"}>
-                <CheckIcon />
-              </span>
-              {bullet}
-            </li>
-          ))}
-        </ul>
-        <span className={`mt-7 w-full sm:w-auto ${heat ? "neon-aura-heat" : "neon-aura-ice"}`}>
-          <button type="button" onClick={onClick} className={`btn btn-lg w-full sm:w-auto ${heat ? "btn-heat" : "btn-ice"}`}>
-            {cta}
-            <ArrowIcon />
-          </button>
+        <span
+          className={`pointer-events-none absolute -right-2 -top-5 font-display text-[7.5rem] font-extrabold leading-none sm:text-[9rem] ${
+            heat ? "text-[#ff2e5b]/8" : "text-[#22d3ee]/8"
+          }`}
+          aria-hidden="true"
+        >
+          {index}
         </span>
+        <div className="relative max-w-md">
+          <p className={`text-xs font-semibold uppercase tracking-[0.14em] ${heat ? "text-[#ff2e5b]" : "text-[#22d3ee]"}`}>
+            {eyebrow}
+          </p>
+          <h3 className="mt-2 font-display text-2xl font-bold leading-tight tracking-[-0.025em] text-white sm:text-3xl">
+            {title}
+          </h3>
+          <p className="mt-2.5 text-sm leading-relaxed text-white/65 sm:text-[15px]">{copy}</p>
+          <ul className="mt-5 space-y-2.5">
+            {bullets.map((bullet) => (
+              <li key={bullet} className="flex gap-2.5 text-sm leading-snug text-white/75">
+                <span className={heat ? "text-[#ff2e5b]" : "text-[#22d3ee]"}>
+                  <CheckIcon />
+                </span>
+                {bullet}
+              </li>
+            ))}
+          </ul>
+          <SpotlightButton
+            type="button"
+            onClick={onClick}
+            className={`btn btn-lg mt-7 w-full sm:w-auto ${heat ? "btn-heat" : "btn-ice"}`}
+          >
+            <span>{cta}</span>
+            <ArrowIcon />
+          </SpotlightButton>
+        </div>
       </div>
-    </div>
+    </TiltSurface>
   );
 }

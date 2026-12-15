@@ -1,37 +1,33 @@
 import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
-import { Barlow_Condensed, Chakra_Petch, Plus_Jakarta_Sans } from "next/font/google";
+import { DM_Sans, JetBrains_Mono, Outfit } from "next/font/google";
 import { getSiteUrl } from "@/lib/site-url";
 import "./globals.css";
 
-const display = Barlow_Condensed({
+const display = Outfit({
   subsets: ["latin"],
-  weight: ["600", "700", "800"],
-  style: ["normal", "italic"],
-  variable: "--font-barlow",
-  display: "swap",
-  fallback: ["Arial Narrow", "Arial", "sans-serif"],
-  preload: true,
-});
-
-const sans = Plus_Jakarta_Sans({
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700"],
-  variable: "--font-inter",
+  weight: ["500", "600", "700", "800"],
+  variable: "--font-outfit",
   display: "swap",
   fallback: ["system-ui", "Segoe UI", "sans-serif"],
   preload: true,
 });
 
-// HUD numerals, the wordmark and the speedometer read far better in a squarish
-// technical face than in a humanist sans.
-const brand = Chakra_Petch({
+const sans = DM_Sans({
   subsets: ["latin"],
-  weight: ["600", "700"],
-  style: ["normal", "italic"],
-  variable: "--font-chakra",
+  weight: ["400", "500", "600", "700"],
+  variable: "--font-dm-sans",
   display: "swap",
-  fallback: ["Barlow Condensed", "Arial Narrow", "sans-serif"],
+  fallback: ["system-ui", "Segoe UI", "sans-serif"],
+  preload: true,
+});
+
+const mono = JetBrains_Mono({
+  subsets: ["latin"],
+  weight: ["500", "600", "700"],
+  variable: "--font-jetbrains",
+  display: "swap",
+  fallback: ["ui-monospace", "SFMono-Regular", "Menlo", "Consolas", "monospace"],
   preload: true,
 });
 
@@ -40,25 +36,25 @@ const siteUrl = getSiteUrl();
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
   title: {
-    default: "SPEEDRACER: Type Fast. Drive Faster.",
+    default: "SPEEDRACER · Browser Typing Racing",
     template: "%s · SPEEDRACER",
   },
   description:
-    "SPEEDRACER is a 3D night circuit typing race. Every clean letter moves your car, every wrong key stops it dead. Race the computer or send an invite link and run your friends live.",
+    "Free 3D browser typing racing game. Race adaptive opponents solo or invite friends to a private lobby.",
   applicationName: "SPEEDRACER",
-  keywords: ["typing race", "multiplayer typing game", "3D racing game", "browser game", "wpm test", "need for speed typing"],
+  keywords: ["typing race", "multiplayer typing game", "3D racing game", "browser game", "wpm test"],
   openGraph: {
-    title: "SPEEDRACER: Type Fast. Drive Faster.",
+    title: "SPEEDRACER · Type Fast. Drive Faster.",
     description:
-      "A neon soaked 3D typing race with real corners. Pick a car, type flat out, and beat the pack. Race AI rivals or send a private link to a friend.",
+      "Free 3D browser typing racing game. Pick a car, race adaptive opponents, or share a private link with friends.",
     type: "website",
     siteName: "SPEEDRACER",
-    images: [{ url: "/images/og.webp", width: 1200, height: 630, alt: "Night city street racing with neon lights" }],
+    images: [{ url: "/images/og.webp", width: 1200, height: 630, alt: "SPEEDRACER 3D typing race" }],
   },
   twitter: {
     card: "summary_large_image",
-    title: "SPEEDRACER: Type Fast. Drive Faster.",
-    description: "3D neon typing races against the computer or your friends, live from an invite link.",
+    title: "SPEEDRACER · Type Fast. Drive Faster.",
+    description: "Free 3D browser typing races against the computer or friends.",
     images: ["/images/og.webp"],
   },
   icons: { icon: "/icon.svg" },
@@ -68,14 +64,14 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  themeColor: "#05060b",
+  themeColor: "#06070c",
   colorScheme: "dark",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en" className={`${display.variable} ${sans.variable} ${brand.variable}`}>
-      <body className="min-h-dvh bg-[#05060b] text-slate-100 antialiased">{children}</body>
+    <html lang="en" className={`${display.variable} ${sans.variable} ${mono.variable}`}>
+      <body className="min-h-dvh bg-[#06070c] text-slate-100 antialiased">{children}</body>
     </html>
   );
 }

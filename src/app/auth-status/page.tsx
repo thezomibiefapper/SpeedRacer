@@ -18,22 +18,22 @@ export default async function AuthStatus({
         <div className="flex justify-center">
           <Logo size="lg" />
         </div>
-        <p className="kicker mt-6 text-ice">{failed ? "Sign-in incomplete" : "Signed in"}</p>
-        <h1 className="mt-2 font-brand text-4xl font-bold uppercase leading-[0.92] text-white sm:text-5xl">
-          {failed ? "We could not reach " : "Welcome to "}
-          <span className="text-heat">the grid</span>
+        <p className="mt-6 text-xs font-semibold uppercase tracking-[0.14em] text-[#22d3ee]">
+          {failed ? "Sign-in incomplete" : "Signed in"}
+        </p>
+        <h1 className="mt-2 font-display text-3xl font-bold tracking-[-0.03em] text-white sm:text-4xl">
+          {failed ? "Could not finish sign-in" : "You are signed in"}
         </h1>
-        <p className="mx-auto mt-4 max-w-sm text-sm leading-relaxed text-white/55">
+        <p className="mx-auto mt-3 max-w-sm text-sm leading-relaxed text-white/60">
           {failed
-            ? reason ??
-              "Google did not complete the handoff. If the keys are not set on this deployment, use the local sign in from the home page."
-            : "Your account is linked to the permanent leaderboard. Head to the garage and take a run."}
+            ? reason ?? "Google sign-in did not complete. You can create a local driver profile from the home page."
+            : "Your account is linked. Head back to pick a car and race."}
         </p>
         <div className="mt-7 flex flex-col justify-center gap-2.5 sm:flex-row">
-          <Link href="/" className="btn btn-heat sm:px-8">
-            Back to the garage
+          <Link href="/" className="btn btn-heat sm:px-7">
+            Back to Home
           </Link>
-          <Link href="/#leaderboard" className="btn btn-ghost sm:px-8">
+          <Link href="/#leaderboard" className="btn btn-ghost sm:px-7">
             Leaderboard
           </Link>
         </div>

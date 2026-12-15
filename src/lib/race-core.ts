@@ -23,28 +23,28 @@ export const DIFFICULTIES: Record<DifficultyId, DifficultyConfig> = {
     label: "Easy",
     wpm: 28,
     tier: "rookie",
-    blurb: "Rivals cruise around 28 WPM. Ideal starting grid to build rhythm.",
+    blurb: "Around 28 WPM. Good warmup pace.",
   },
   contender: {
     id: "contender",
     label: "Contender",
     wpm: 45,
     tier: "street",
-    blurb: "Around 45 WPM. Street-level competition for steady typists.",
+    blurb: "Around 45 WPM. Balanced pace for steady typing.",
   },
   pro: {
     id: "pro",
     label: "Pro",
     wpm: 64,
     tier: "street",
-    blurb: "Around 64 WPM. Fast corners and zero free positions.",
+    blurb: "Around 64 WPM. Tight pack with little room for typos.",
   },
   legend: {
     id: "legend",
     label: "Legend",
     wpm: 85,
     tier: "pro",
-    blurb: "Around 85 WPM on endurance texts. Hypercar territory.",
+    blurb: "Around 85 WPM on longer quotes.",
   },
 };
 

@@ -19,7 +19,7 @@ function smoothstep(e0: number, e1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-/** Curvature kappa(s) in rad/m — identical to the 3D highway spine. */
+/** Curvature kappa(s) in rad/m, identical to the 3D highway spine. */
 export function expresswayCurvature(s: number): number {
   const ramp = smoothstep(55, 195, s);
   return (

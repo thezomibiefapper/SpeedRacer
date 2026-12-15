@@ -203,14 +203,14 @@ export default function AuthPanel({ variant = "site" }: { variant?: "site" | "co
           }}
         >
           <div className="panel-solid animate-pop w-full max-w-md rounded-3xl p-6 sm:p-7">
-            <p className="kicker text-heat">Driver Account</p>
-            <h2 className="mt-2 font-brand text-3xl font-bold uppercase leading-tight text-white">
-              Lock in your <span className="text-heat">callsign</span>
+            <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[#ff2e5b]">Driver Profile</p>
+            <h2 className="mt-2 font-display text-2xl font-bold tracking-[-0.025em] text-white sm:text-3xl">
+              Pick a driver name
             </h2>
-            <p className="mt-3 text-sm leading-relaxed text-white/65">
+            <p className="mt-2.5 text-sm leading-relaxed text-white/60">
               {googleConfigured
-                ? "Google sign-in did not complete. You can still save a permanent leaderboard record with a local driver profile."
-                : "Create a local driver profile in this browser to keep your handle, garage unlocks, and permanent leaderboard records."}
+                ? "Google sign-in did not finish. You can save your stats locally in this browser instead."
+                : "Save a local profile in this browser to track your car unlocks and leaderboard times."}
             </p>
             <label htmlFor="signin-name" className="mt-5 block text-xs font-semibold uppercase tracking-[0.14em] text-white/60">
               Driver name

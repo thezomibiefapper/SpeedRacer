@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { SceneViewState, VisualRacerSeed } from "@/lib/race-core";
+import type { BiomeId } from "@/game/biomes";
 import type { CameraMode } from "@/game/race-renderer";
 
 export type RendererHandle = {
@@ -16,6 +17,7 @@ type Props = {
   racers: VisualRacerSeed[];
   getViewState: () => SceneViewState;
   raceDistance?: number;
+  biome?: BiomeId;
   cameraMode?: CameraMode;
   instantFollow?: boolean;
   onRenderer?: (handle: RendererHandle | null) => void;
@@ -31,6 +33,7 @@ export default function RaceScene({
   racers,
   getViewState,
   raceDistance,
+  biome = "neon_city",
   cameraMode = "chase",
   instantFollow = false,
   onRenderer,
@@ -63,6 +66,7 @@ export default function RaceScene({
           canvas: canvasRef.current,
           racers: racersRef.current,
           raceDistance: distanceRef.current,
+          biome,
           getViewState: () => stateRef.current(),
           onReady: () => readyRef.current?.(),
           onError: (error) => {
@@ -90,7 +94,7 @@ export default function RaceScene({
       rendererRef.current?.dispose();
       rendererRef.current = null;
     };
-  }, []);
+  }, [biome]);
 
   useEffect(() => {
     rendererRef.current?.setCameraMode(cameraMode);
