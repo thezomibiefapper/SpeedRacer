@@ -1,6 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
-import { DM_Sans, JetBrains_Mono, Outfit } from "next/font/google";
+import { DM_Sans, EB_Garamond, JetBrains_Mono, Outfit } from "next/font/google";
 import { getSiteUrl } from "@/lib/site-url";
 import "./globals.css";
 
@@ -28,6 +28,15 @@ const mono = JetBrains_Mono({
   variable: "--font-jetbrains",
   display: "swap",
   fallback: ["ui-monospace", "SFMono-Regular", "Menlo", "Consolas", "monospace"],
+  preload: true,
+});
+
+const garamond = EB_Garamond({
+  subsets: ["latin"],
+  weight: ["500", "600", "700"],
+  variable: "--font-garamond",
+  display: "swap",
+  fallback: ["Georgia", "Cambria", "Times New Roman", "serif"],
   preload: true,
 });
 
@@ -70,7 +79,7 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en" className={`${display.variable} ${sans.variable} ${mono.variable}`}>
+    <html lang="en" className={`${display.variable} ${sans.variable} ${mono.variable} ${garamond.variable}`}>
       <body className="min-h-dvh bg-[#06070c] text-slate-100 antialiased">{children}</body>
     </html>
   );

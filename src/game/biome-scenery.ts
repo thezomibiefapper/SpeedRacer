@@ -68,6 +68,52 @@ export function buildBiomeWorldScenery(args: {
   const dummy = new THREE.Object3D();
   const color = new THREE.Color();
 
+  // Pre-sample the road centerline every 4m so every prop enforces strict horizontal
+  // clearance against the entire curved highway (asphalt + sidewalks + barriers + safety margin).
+  const spineStep = 4;
+  const spineStart = sStart - 60;
+  const spineEnd = sEnd + 60;
+  const spinePts: Array<{ x: number; z: number }> = [];
+  for (let s = spineStart; s <= spineEnd; s += spineStep) {
+    const p = sample(s);
+    spinePts.push({ x: p.x, z: p.z });
+  }
+  const roadCorridorHalf = roadHalf + 7.4;
+
+  const isClearOfRoad = (wx: number, wz: number, objRadius: number, sCenter: number): boolean => {
+    const minDist = roadCorridorHalf + objRadius;
+    const minDistSq = minDist * minDist;
+    const idxCenter = Math.round((sCenter - spineStart) / spineStep);
+    const span = Math.ceil((objRadius + 75) / spineStep);
+    const lo = Math.max(0, idxCenter - span);
+    const hi = Math.min(spinePts.length - 1, idxCenter + span);
+    for (let i = lo; i <= hi; i += 1) {
+      const dx = wx - spinePts[i].x;
+      const dz = wz - spinePts[i].z;
+      if (dx * dx + dz * dz < minDistSq) return false;
+    }
+    return true;
+  };
+
+  const placeOffRoad = (
+    s: number,
+    side: -1 | 1,
+    objRadius: number,
+    extraGap: number,
+  ): { x: number; y: number; z: number; heading: number; rx: number; rz: number } | null => {
+    const pt = sample(s);
+    let dist = roadCorridorHalf + objRadius + extraGap;
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const wx = pt.x + pt.rx * (side * dist);
+      const wz = pt.z + pt.rz * (side * dist);
+      if (isClearOfRoad(wx, wz, objRadius, s)) {
+        return { x: wx, y: pt.y, z: wz, heading: pt.heading, rx: pt.rx, rz: pt.rz };
+      }
+      dist += Math.max(12, objRadius * 0.45);
+    }
+    return null;
+  };
+
   // ── 1. SCORCHING DESERT CANYON ────────────────────────────────────────────
   if (id === "desert_sun") {
     const rand = mulberry32(10101);
@@ -94,13 +140,15 @@ export function buildBiomeWorldScenery(args: {
     let mi = 0;
     for (const side of [-1, 1] as const) {
       for (let s = sStart; s < sEnd && mi < mesaCount; s += 32 + rand() * 28) {
-        const pt = sample(s);
-        const lat = side * (roadHalf + 34 + rand() * 145);
-        const w = 18 + rand() * 44;
-        const h = 18 + Math.pow(rand(), 1.2) * 72;
-        dummy.position.set(pt.x + pt.rx * lat, -2.0, pt.z + pt.rz * lat);
+        const w = 18 + rand() * 40;
+        const zScale = w * (0.75 + rand() * 0.45);
+        const h = 18 + Math.pow(rand(), 1.2) * 70;
+        const objRadius = Math.max(w, zScale) * 1.12;
+        const spot = placeOffRoad(s, side, objRadius, 12 + rand() * 115);
+        if (!spot) continue;
+        dummy.position.set(spot.x, -2.0, spot.z);
         dummy.rotation.set(0, rand() * Math.PI * 2, 0);
-        dummy.scale.set(w, h, w * (0.75 + rand() * 0.5));
+        dummy.scale.set(w, h, zScale);
         dummy.updateMatrix();
         mesaInst.setMatrixAt(mi, dummy.matrix);
         color.setHex(desertPalette[Math.floor(rand() * desertPalette.length)]);
@@ -135,10 +183,10 @@ export function buildBiomeWorldScenery(args: {
     let ci = 0;
     for (const side of [-1, 1] as const) {
       for (let s = sStart + 10; s < sEnd && ci < cactusMax; s += 20 + rand() * 24) {
-        const pt = sample(s);
-        const lat = side * (roadHalf + 9 + rand() * 26);
         const sc = 0.72 + rand() * 0.75;
-        dummy.position.set(pt.x + pt.rx * lat, -1.65, pt.z + pt.rz * lat);
+        const spot = placeOffRoad(s, side, 1.6 * sc, 3.5 + rand() * 26);
+        if (!spot) continue;
+        dummy.position.set(spot.x, -1.65, spot.z);
         dummy.rotation.set(0, rand() * Math.PI * 2, (rand() - 0.5) * 0.06);
         dummy.scale.set(sc, sc, sc);
         dummy.updateMatrix();
@@ -157,10 +205,10 @@ export function buildBiomeWorldScenery(args: {
     let ri = 0;
     for (const side of [-1, 1] as const) {
       for (let s = sStart; s < sEnd && ri < rockMax; s += 16 + rand() * 20) {
-        const pt = sample(s);
-        const lat = side * (roadHalf + 7.5 + rand() * 18);
         const sc = 0.7 + rand() * 2.1;
-        dummy.position.set(pt.x + pt.rx * lat, -1.5, pt.z + pt.rz * lat);
+        const spot = placeOffRoad(s, side, 2.0 * sc, 2.5 + rand() * 18);
+        if (!spot) continue;
+        dummy.position.set(spot.x, -1.5, spot.z);
         dummy.rotation.set(rand() * 2, rand() * 3, rand() * 2);
         dummy.scale.set(sc * 1.35, sc * 0.65, sc);
         dummy.updateMatrix();
@@ -199,13 +247,15 @@ export function buildBiomeWorldScenery(args: {
     let ii = 0;
     for (const side of [-1, 1] as const) {
       for (let s = sStart; s < sEnd && ii < iceMax; s += 26 + rand() * 26) {
-        const pt = sample(s);
-        const lat = side * (roadHalf + 26 + rand() * 145);
-        const w = 14 + rand() * 36;
-        const h = 22 + Math.pow(rand(), 1.15) * 88;
-        dummy.position.set(pt.x + pt.rx * lat, -2.0, pt.z + pt.rz * lat);
+        const w = 14 + rand() * 34;
+        const zScale = w * (0.7 + rand() * 0.5);
+        const h = 22 + Math.pow(rand(), 1.15) * 86;
+        const objRadius = Math.max(w * 1.18, zScale * 1.12);
+        const spot = placeOffRoad(s, side, objRadius, 12 + rand() * 115);
+        if (!spot) continue;
+        dummy.position.set(spot.x, -2.0, spot.z);
         dummy.rotation.set(0, rand() * Math.PI * 2, 0);
-        dummy.scale.set(w, h, w * (0.7 + rand() * 0.6));
+        dummy.scale.set(w, h, zScale);
         dummy.updateMatrix();
         iceInst.setMatrixAt(ii, dummy.matrix);
         color.setHex(icePalette[Math.floor(rand() * icePalette.length)]);
@@ -235,10 +285,10 @@ export function buildBiomeWorldScenery(args: {
     let ti = 0;
     for (const side of [-1, 1] as const) {
       for (let s = sStart + 10; s < sEnd && ti < treeMax; s += 16 + rand() * 18) {
-        const pt = sample(s);
-        const lat = side * (roadHalf + 8.5 + rand() * 24);
         const sc = 0.8 + rand() * 0.75;
-        dummy.position.set(pt.x + pt.rx * lat, -1.65, pt.z + pt.rz * lat);
+        const spot = placeOffRoad(s, side, 2.4 * sc, 3.0 + rand() * 24);
+        if (!spot) continue;
+        dummy.position.set(spot.x, -1.65, spot.z);
         dummy.rotation.set(0, rand() * Math.PI * 2, 0);
         dummy.scale.set(sc, sc, sc);
         dummy.updateMatrix();
@@ -280,11 +330,12 @@ export function buildBiomeWorldScenery(args: {
     let ai = 0;
     for (const side of [-1, 1] as const) {
       for (let s = sStart; s < sEnd && ai < astMax; s += 20 + rand() * 22) {
-        const pt = sample(s);
-        const lat = side * (roadHalf + 18 + rand() * 115);
-        const yOff = 2 + rand() * 52;
-        const sc = 3.2 + rand() * 14;
-        dummy.position.set(pt.x + pt.rx * lat, pt.y + yOff, pt.z + pt.rz * lat);
+        const yOff = 4 + rand() * 52;
+        const sc = 3.2 + rand() * 13;
+        const objRadius = sc * 1.95;
+        const spot = placeOffRoad(s, side, objRadius, 10 + rand() * 98);
+        if (!spot) continue;
+        dummy.position.set(spot.x, spot.y + yOff, spot.z);
         dummy.rotation.set(rand() * 3, rand() * 3, rand() * 3);
         dummy.scale.set(sc * 1.2, sc * 0.85, sc);
         dummy.updateMatrix();
@@ -364,12 +415,14 @@ export function buildBiomeWorldScenery(args: {
     let cri = 0;
     for (const side of [-1, 1] as const) {
       for (let s = sStart; s < sEnd && cri < craterMax; s += 36 + rand() * 34) {
-        const pt = sample(s);
-        const lat = side * (roadHalf + 26 + rand() * 120);
-        const r = 10 + rand() * 28;
-        dummy.position.set(pt.x + pt.rx * lat, -1.5, pt.z + pt.rz * lat);
+        const r = 10 + rand() * 26;
+        const zRatio = 0.85 + rand() * 0.3;
+        const objRadius = r * Math.max(1, zRatio) * 1.32;
+        const spot = placeOffRoad(s, side, objRadius, 10 + rand() * 98);
+        if (!spot) continue;
+        dummy.position.set(spot.x, -1.5, spot.z);
         dummy.rotation.set(0, rand() * Math.PI, 0);
-        dummy.scale.set(r, 2.2 + rand() * 4.5, r * (0.85 + rand() * 0.3));
+        dummy.scale.set(r, 2.2 + rand() * 4.5, r * zRatio);
         dummy.updateMatrix();
         craterInst.setMatrixAt(cri++, dummy.matrix);
       }
@@ -400,15 +453,19 @@ export function buildBiomeWorldScenery(args: {
     let bi = 0;
     for (const side of [-1, 1] as const) {
       for (let s = sStart + 45; s < sEnd - 45 && bi < baseMax; s += 95 + rand() * 55) {
-        const pt = sample(s);
-        const lat = side * (roadHalf + 18 + rand() * 28);
-        dummy.position.set(pt.x + pt.rx * lat, -1.55, pt.z + pt.rz * lat);
-        dummy.rotation.set(0, -pt.heading + rand() * 0.8, 0);
+        const spot = placeOffRoad(s, side, 7.2, 9 + rand() * 28);
+        if (!spot) continue;
+        const sx = spot.x + spot.rx * (side * 10);
+        const sz = spot.z + spot.rz * (side * 10);
+        if (!isClearOfRoad(sx, sz, 4.2, s)) continue;
+
+        dummy.position.set(spot.x, -1.55, spot.z);
+        dummy.rotation.set(0, -spot.heading + rand() * 0.8, 0);
         dummy.scale.set(1.1, 1.1, 1.1);
         dummy.updateMatrix();
         domes.setMatrixAt(bi, dummy.matrix);
 
-        dummy.position.set(pt.x + pt.rx * (lat + side * 9), -1.55, pt.z + pt.rz * (lat + side * 9));
+        dummy.position.set(sx, -1.55, sz);
         dummy.updateMatrix();
         solars.setMatrixAt(bi, dummy.matrix);
         bi += 1;
@@ -428,10 +485,10 @@ export function buildBiomeWorldScenery(args: {
     let bri = 0;
     for (const side of [-1, 1] as const) {
       for (let s = sStart; s < sEnd && bri < bMax; s += 15 + rand() * 18) {
-        const pt = sample(s);
-        const lat = side * (roadHalf + 7.5 + rand() * 44);
         const sc = 0.6 + rand() * 2.8;
-        dummy.position.set(pt.x + pt.rx * lat, -1.55, pt.z + pt.rz * lat);
+        const spot = placeOffRoad(s, side, 2.2 * sc, 2.5 + rand() * 44);
+        if (!spot) continue;
+        dummy.position.set(spot.x, -1.55, spot.z);
         dummy.rotation.set(rand() * 3, rand() * 3, rand() * 3);
         dummy.scale.set(sc * 1.2, sc * 0.72, sc);
         dummy.updateMatrix();
@@ -471,11 +528,11 @@ export function buildBiomeWorldScenery(args: {
     let ci = 0;
     for (const side of [-1, 1] as const) {
       for (let s = sStart; s < sEnd && ci < cMax; s += 20 + rand() * 24) {
-        const pt = sample(s);
-        const lat = side * (roadHalf + 11 + rand() * 115);
         const w = 2.4 + rand() * 9.5;
         const h = 10 + Math.pow(rand(), 1.25) * 58;
-        dummy.position.set(pt.x + pt.rx * lat, -1.8, pt.z + pt.rz * lat);
+        const spot = placeOffRoad(s, side, w * 1.25, 6 + rand() * 105);
+        if (!spot) continue;
+        dummy.position.set(spot.x, -1.8, spot.z);
         dummy.rotation.set(0, rand() * Math.PI * 2, 0);
         dummy.scale.set(w, h, w);
         dummy.updateMatrix();
@@ -519,10 +576,10 @@ export function buildBiomeWorldScenery(args: {
     let mi = 0;
     for (const side of [-1, 1] as const) {
       for (let s = sStart + 12; s < sEnd && mi < mMax; s += 24 + rand() * 24) {
-        const pt = sample(s);
-        const lat = side * (roadHalf + 8.5 + rand() * 22);
         const sc = 0.8 + rand() * 0.85;
-        dummy.position.set(pt.x + pt.rx * lat, -1.65, pt.z + pt.rz * lat);
+        const spot = placeOffRoad(s, side, 3.4 * sc, 3.5 + rand() * 24);
+        if (!spot) continue;
+        dummy.position.set(spot.x, -1.65, spot.z);
         dummy.rotation.set(0, rand() * Math.PI * 2, 0);
         dummy.scale.set(sc, sc, sc);
         dummy.updateMatrix();
@@ -559,11 +616,13 @@ export function buildBiomeWorldScenery(args: {
     let hi = 0;
     for (const side of [-1, 1] as const) {
       for (let s = sStart; s < sEnd && hi < hMax; s += 28 + rand() * 26) {
-        const pt = sample(s);
-        const lat = side * (roadHalf + 26 + rand() * 125);
-        const w = 18 + rand() * 38;
-        const h = 14 + Math.pow(rand(), 1.2) * 46;
-        dummy.position.set(pt.x + pt.rx * lat, -2.0, pt.z + pt.rz * lat);
+        const w = 18 + rand() * 34;
+        const h = 14 + Math.pow(rand(), 1.2) * 44;
+        // Effective footprint radius of 3-cone cluster is ~1.35 * w
+        const objRadius = w * 1.42;
+        const spot = placeOffRoad(s, side, objRadius, 14 + rand() * 110);
+        if (!spot) continue;
+        dummy.position.set(spot.x, -2.0, spot.z);
         dummy.rotation.set(0, rand() * Math.PI * 2, 0);
         dummy.scale.set(w, h, w);
         dummy.updateMatrix();
@@ -596,10 +655,10 @@ export function buildBiomeWorldScenery(args: {
     let ti = 0;
     for (const side of [-1, 1] as const) {
       for (let s = sStart + 8; s < sEnd && ti < tMax; s += 15 + rand() * 16) {
-        const pt = sample(s);
-        const lat = side * (roadHalf + 8.5 + rand() * 24);
         const sc = 0.85 + rand() * 0.8;
-        dummy.position.set(pt.x + pt.rx * lat, -1.65, pt.z + pt.rz * lat);
+        const spot = placeOffRoad(s, side, 2.4 * sc, 3.0 + rand() * 24);
+        if (!spot) continue;
+        dummy.position.set(spot.x, -1.65, spot.z);
         dummy.rotation.set(0.05, rand() * Math.PI * 2, (rand() - 0.5) * 0.08);
         dummy.scale.set(sc, sc, sc);
         dummy.updateMatrix();

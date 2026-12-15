@@ -43,7 +43,7 @@ import {
 } from "@/lib/client-store";
 import { pickText } from "@/lib/texts";
 import { getRaceAudio } from "@/game/audio";
-import { BIOMES, pickRandomBiome, type BiomeId } from "@/game/biomes";
+import { BIOME_IDS, BIOMES, pickRandomBiome, type BiomeId } from "@/game/biomes";
 import type { CameraMode } from "@/game/race-renderer";
 import { CAMERA_LABELS } from "@/game/camera-labels";
 import Logo from "./Logo";
@@ -112,7 +112,7 @@ type HudSnapshot = {
   standings: Standing[];
 };
 
-type Token = { start: number; end: number; text: string; spaceIndex: number | null };
+
 
 type RaceClientProps = {
   mode: "solo" | "multiplayer";
@@ -157,6 +157,15 @@ function prefixMatch(typed: string, target: string): number {
   let i = 0;
   while (i < max && typed[i] === target[i]) i += 1;
   return i;
+}
+
+function biomeFromSeed(seed: string): BiomeId {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i += 1) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return BIOME_IDS[(h >>> 0) % BIOME_IDS.length] ?? "neon_city";
 }
 
 function buildSeats(
@@ -371,12 +380,10 @@ export default function RaceClient({
   const [typed, setTyped] = useState(boot.typed);
   const [sceneReady, setSceneReady] = useState(false);
   const [focused, setFocused] = useState(false);
-  const [flashError, setFlashError] = useState(0);
   const [blockedChar, setBlockedChar] = useState<string | null>(null);
   const [sfxOn, setSfxOn] = useState(true);
   const [musicOn, setMusicOn] = useState(true);
   const [trackName, setTrackName] = useState("RIO DRIFT");
-  const [fallbackBiome, setFallbackBiome] = useState<BiomeId>("neon_city");
   const [focusMode, setFocusMode] = useState(false);
   const [isFull, setIsFull] = useState(false);
   const [cameraMode, setCameraMode] = useState<CameraMode>("chase");
@@ -384,11 +391,13 @@ export default function RaceClient({
   const [newlyUnlockedCars, setNewlyUnlockedCars] = useState<CarId[]>([]);
   const [updatedNearbyAvg, setUpdatedNearbyAvg] = useState<number | null>(null);
   const [hud, setHud] = useState<HudSnapshot>(() => buildHud({ now: 0, seats: boot.seats, goAt: null, dnfAt: null, total, showResults: false }));
-  const activeBiome: BiomeId = biome ?? fallbackBiome;
+  const activeBiome: BiomeId = biome ?? (captureMode ? "neon_city" : biomeFromSeed(roomCode ?? text));
+
+  const [scrollX, setScrollX] = useState(0);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const textBoxRef = useRef<HTMLDivElement | null>(null);
-  const tokenElRef = useRef<HTMLSpanElement | null>(null);
+  const trackViewportRef = useRef<HTMLDivElement | null>(null);
+  const activeCharRef = useRef<HTMLSpanElement | null>(null);
   const lastTickRef = useRef(0);
   const hudAtRef = useRef(0);
   const resultsRef = useRef(false);
@@ -550,10 +559,10 @@ export default function RaceClient({
     if (typeof goAtLocal === "number") {
       goAtRef.current = goAtLocal;
     } else {
-      goAtRef.current = clockRef.current.base + SOLO_GO_LEAD_MS;
+      goAtRef.current = clockRef.current.base + (captureMode ? SOLO_GO_LEAD_MS : 3000);
     }
     lastTickRef.current = clockRef.current.base;
-  }, [goAtLocal]);
+  }, [captureMode, goAtLocal]);
 
   useEffect(() => {
     if (mode !== "multiplayer" || !room?.dnfAt) {
@@ -564,7 +573,7 @@ export default function RaceClient({
   }, [mode, room]);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => setSceneReady(true), 1800);
+    const timer = window.setTimeout(() => setSceneReady(true), 2400);
     return () => window.clearTimeout(timer);
   }, []);
 
@@ -576,12 +585,11 @@ export default function RaceClient({
       setSfxOn(a.sfxEnabled);
       setMusicOn(a.musicEnabled);
       setTrackName(a.currentTrackName);
-      if (!biome && !captureMode) setFallbackBiome(pickRandomBiome());
       setFocusMode(readFlag("sr:focus", false));
       setCameraMode((readFlag("sr:camera", false) ? "close" : "chase") as CameraMode);
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [biome, captureMode]);
+  }, [captureMode]);
 
   // ── audio plumbing ────────────────────────────────────────────────────────
   useEffect(() => {
@@ -957,7 +965,6 @@ export default function RaceClient({
         } else {
           keysRef.current.total += 1;
           viewRef.current.playerTypoAt = performance.now();
-          setFlashError((n) => n + 1);
           setBlockedChar(key);
           window.setTimeout(() => setBlockedChar(null), 520);
           a.typo();
@@ -1013,46 +1020,43 @@ export default function RaceClient({
 
   const boosting = hud.phase === "racing" && !hud.playerDone && hud.playerWpm >= BOOST_WPM_THRESHOLD;
 
-  // ── text tokens ───────────────────────────────────────────────────────────
-  const tokens = useMemo<Token[]>(() => {
-    const out: Token[] = [];
-    const re = /\S+/g;
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(text)) !== null) {
-      const start = m.index;
-      const end = start + m[0].length;
-      out.push({ start, end, text: m[0], spaceIndex: text[end] === " " ? end : null });
-    }
-    return out;
-  }, [text]);
-
+  // ── single-line moving ticker characters & horizontal auto-follow ─────────
+  const chars = useMemo(() => Array.from(text), [text]);
   const matched = useMemo(() => prefixMatch(typed, text), [typed, text]);
   const caretPos = hud.playerDone ? -1 : typed.length;
-  let currentToken = 0;
-  for (let i = 0; i < tokens.length; i += 1) if (tokens[i].start <= typed.length) currentToken = i;
 
   useEffect(() => {
-    const boxEl = textBoxRef.current;
-    const el = tokenElRef.current;
-    if (!boxEl || !el) return;
-    boxEl.scrollTop = Math.max(0, el.offsetTop - boxEl.clientHeight * 0.3);
-  }, [typed.length, currentToken, hud.phase]);
+    const syncScroll = () => {
+      const vp = trackViewportRef.current;
+      const el = activeCharRef.current;
+      if (!vp || !el) return;
+      const anchor = vp.clientWidth * 0.28;
+      const nextX = Math.max(0, el.offsetLeft - anchor);
+      setScrollX(nextX);
+    };
+    const raf = window.requestAnimationFrame(syncScroll);
+    window.addEventListener("resize", syncScroll);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener("resize", syncScroll);
+    };
+  }, [typed.length, hud.phase]);
 
   const remaining = hud.goAt !== null ? hud.goAt - hud.now : null;
   let countLabel: string | null = null;
   let countHint = "";
   if (hud.phase === "countdown") {
-    if (remaining === null || remaining > 3000) {
-      countLabel = "GET READY";
-      countHint = "HANDS ON THE WHEEL";
-    } else {
-      countLabel = String(Math.max(1, Math.min(3, Math.ceil(remaining / 1000))));
-      countHint = "WHEN THE LIGHTS GO OUT";
-    }
-  } else if (hud.phase === "racing" && remaining !== null && remaining > -900) {
+    const step = remaining === null ? 3 : Math.max(1, Math.min(3, Math.ceil(remaining / 1000)));
+    countLabel = String(step);
+    countHint = "GET READY TO TYPE";
+  } else if (hud.phase === "racing" && remaining !== null && remaining > -850) {
     countLabel = "GO!";
     countHint = "TYPE TO DRIVE";
   }
+
+  const showLaunchCurtain =
+    !captureMode &&
+    (!sceneReady || (hud.phase === "countdown" && (remaining === null || remaining > 220)));
 
   const canType = hud.phase === "racing" && !hud.playerDone;
   const accentFor = (carId: CarId, colorIndex: number) => getCarColor(carId, colorIndex).accent;
@@ -1093,11 +1097,7 @@ export default function RaceClient({
         onReady={() => setSceneReady(true)}
       />
 
-      <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,rgba(6,7,12,0.7)_0%,rgba(6,7,12,0.1)_18%,rgba(6,7,12,0)_44%,rgba(6,7,12,0.08)_76%,rgba(6,7,12,0.58)_100%)]" />
-      <div className="boost-edge" data-active={boosting} />
-      {flashError > 0 ? (
-        <div key={flashError} className="pointer-events-none absolute inset-0 animate-fade bg-[radial-gradient(ellipse_at_center,transparent_45%,rgba(255,40,70,0.3)_100%)]" />
-      ) : null}
+      <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,rgba(6,7,12,0.52)_0%,rgba(6,7,12,0)_18%,rgba(6,7,12,0)_80%,rgba(6,7,12,0.45)_100%)]" />
 
       <div className="pointer-events-none relative z-10 flex min-h-0 flex-1 flex-col gap-1.5 p-2.5 sm:p-4">
         <header className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -1298,31 +1298,31 @@ export default function RaceClient({
         </header>
 
         <div className={`relative min-h-0 flex-1 ${focusMode ? "hidden xl:block" : ""}`}>
-          <aside className="absolute left-0 top-1 w-[142px] space-y-1 sm:w-52">
+          <aside className="absolute left-0 top-1 w-[138px] space-y-1 sm:w-48">
             {hud.standings.map((s) => (
               <div
                 key={s.id}
-                className={`flex items-center gap-2 rounded-lg border px-2 py-1.5 backdrop-blur-md sm:px-2.5 sm:py-2 ${
-                  s.isPlayer ? "border-heat/55 bg-heat/12 shadow-[0_0_28px_-10px_rgba(255,45,122,0.75)]" : "border-white/8 bg-black/35"
+                className={`flex items-center gap-1.5 rounded-lg border px-2 py-1 backdrop-blur-md sm:gap-2 sm:px-2.5 sm:py-1.5 ${
+                  s.isPlayer ? "border-heat/55 bg-heat/12 shadow-[0_0_24px_-10px_rgba(255,45,122,0.75)]" : "border-white/10 bg-black/42"
                 }`}
               >
-                <span className="w-4 text-center font-brand text-lg font-bold leading-none text-white/80 sm:text-xl">{s.place}</span>
+                <span className="w-3.5 text-center font-brand text-sm font-bold leading-none text-white/85 sm:text-base">{s.place}</span>
                 <span
-                  className="h-6 w-1 shrink-0 rounded-full sm:h-7"
+                  className="h-5 w-1 shrink-0 rounded-full"
                   style={{ backgroundColor: accentFor(s.carId, s.colorIndex), boxShadow: `0 0 10px ${accentFor(s.carId, s.colorIndex)}` }}
                 />
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[11px] font-semibold leading-tight text-white/90 sm:text-[13px]">
+                  <span className="block truncate text-[11px] font-semibold leading-tight text-white/95 sm:text-xs">
                     {s.name}
-                    {s.isPlayer ? <span className="ml-1 text-[8px] uppercase tracking-[0.16em] text-heat">you</span> : null}
+                    {s.isPlayer ? <span className="ml-1 text-[8px] uppercase tracking-[0.14em] text-heat">you</span> : null}
                   </span>
-                  <span className="block text-[9px] uppercase tracking-[0.12em] text-white/40">
+                  <span className="block text-[9px] uppercase tracking-[0.1em] text-white/45">
                     {s.done ? (s.dnf ? "DNF" : `FIN ${s.finishTimeMs !== null ? formatRaceTime(s.finishTimeMs) : ""}`) : `${Math.round(s.progress * 100)}%`}
                   </span>
                 </span>
                 <span className="shrink-0 text-right">
-                  <span className="block font-brand text-base font-bold leading-none tabular-nums text-white sm:text-lg">{s.wpm}</span>
-                  <span className="block text-[8px] font-semibold uppercase tracking-[0.14em] text-white/35">wpm</span>
+                  <span className="block font-brand text-sm font-bold leading-none tabular-nums text-white sm:text-base">{s.wpm}</span>
+                  <span className="block text-[7.5px] font-semibold uppercase tracking-[0.12em] text-white/40">wpm</span>
                 </span>
               </div>
             ))}
@@ -1363,94 +1363,80 @@ export default function RaceClient({
               if (musicOnRef.current) audio().startMusic();
               focusInput();
             }}
-            className={`relative overflow-hidden rounded-2xl border bg-[#060913]/95 px-4 pb-3.5 pt-2.5 shadow-[0_24px_64px_rgba(0,0,0,0.9)] backdrop-blur-xl transition-all duration-200 sm:px-6 sm:pb-4 sm:pt-3 ${
+            className={`relative overflow-hidden rounded-2xl border bg-[#060913]/92 px-4 pb-2.5 pt-2 shadow-[0_18px_48px_rgba(0,0,0,0.85)] backdrop-blur-xl transition-all duration-200 sm:px-5 sm:pb-3 sm:pt-2 ${
               canType
                 ? blockedChar
-                  ? "border-rose-500/85 shadow-[0_0_44px_-12px_rgba(255,40,70,0.85)]"
+                  ? "border-rose-500/85 shadow-[0_0_36px_-12px_rgba(255,40,70,0.85)]"
                   : focused
                     ? "border-white/22"
                     : "border-ice/50"
                 : "border-white/14"
             }`}
           >
-            <div className="mb-2 flex items-center justify-between gap-3">
-              <span className="flex items-center gap-2 text-xs font-medium text-white/70">
-                <span className={`h-2 w-2 rounded-full ${canType ? (focused ? "bg-[#34f5c5]" : "bg-ice") : "bg-white/30"}`} />
+            <div className="mb-1 flex items-center justify-between gap-3">
+              <span className="flex items-center gap-2 text-[11px] font-medium text-white/65">
+                <span className={`h-1.5 w-1.5 rounded-full ${canType ? (focused ? "bg-[#34f5c5]" : "bg-ice") : "bg-white/30"}`} />
                 <span>{statusLine}</span>
                 {blockedChar ? (
                   <span className="ml-1 font-semibold text-rose-400">Wrong key ({blockedChar})</span>
                 ) : null}
               </span>
-              <span className="flex items-center gap-3 font-mono text-xs font-medium text-white/70 tabular-nums">
+              <span className="flex items-center gap-3 font-mono text-[11px] font-medium text-white/70 tabular-nums">
                 <span className="lg:hidden">{speedKmh} km/h</span>
                 <span>
-                  <strong className="text-sm font-bold text-white">{hud.playerWpm}</strong> WPM
+                  <strong className="text-xs font-bold text-white">{hud.playerWpm}</strong> WPM
                 </span>
                 <span>
-                  <strong className="text-sm font-bold text-white">{hud.playerAccuracy}%</strong> ACC
+                  <strong className="text-xs font-bold text-white">{hud.playerAccuracy}%</strong> ACC
                 </span>
               </span>
             </div>
 
             <div
-              ref={textBoxRef}
-              className="hud-scroll font-typing relative overflow-hidden pr-1 text-[1.14rem] font-semibold leading-[1.72] tracking-[0.01em] text-slate-100 sm:text-[1.32rem]"
-              style={{ maxHeight: focusMode ? "3.55em" : "5.35em" }}
+              ref={trackViewportRef}
+              className="relative flex h-[2.45rem] items-center overflow-hidden [mask-image:linear-gradient(90deg,transparent_0%,#000_5%,#000_93%,transparent_100%)] sm:h-[2.75rem]"
               aria-hidden="true"
             >
-              {tokens.map((tok, ti) => (
-                <span key={tok.start}>
-                  <span
-                    ref={(el) => {
-                      if (ti === currentToken && el) tokenElRef.current = el;
-                    }}
-                    className="inline-block whitespace-nowrap align-baseline"
-                  >
-                    {Array.from(tok.text).map((ch, k) => {
-                      const idx = tok.start + k;
-                      const wrong = idx >= matched && idx < typed.length;
-                      const isNext = idx === typed.length && canType;
-                      return (
-                        <span key={idx}>
-                          {caretPos === idx ? <span className="caret" aria-hidden="true" /> : null}
-                          <span
-                            className={
-                              idx < matched
-                                ? "text-[#34f5c5]"
-                                : wrong
-                                  ? "rounded-[4px] bg-rose-500/45 px-[1px] text-rose-100 ring-1 ring-rose-400"
-                                  : isNext && blockedChar
-                                    ? "rounded-[4px] bg-rose-500/45 px-[1px] text-rose-100 ring-1 ring-rose-400"
-                                    : isNext
-                                      ? "rounded-[4px] bg-[#ff2e5b]/35 px-[1px] text-white ring-1 ring-[#ff2e5b]/80"
-                                      : "text-slate-100/92"
-                            }
-                          >
-                            {ch}
-                          </span>
-                        </span>
-                      );
-                    })}
-                    {caretPos === tok.end ? <span className="caret" aria-hidden="true" /> : null}
-                  </span>
-                  {tok.spaceIndex !== null ? (
+              <div
+                className="font-typing inline-flex items-baseline whitespace-nowrap text-[1.52rem] font-semibold leading-none tracking-[0.008em] text-slate-100 will-change-transform transition-transform duration-150 ease-out sm:text-[1.82rem]"
+                style={{ transform: `translate3d(-${scrollX}px, 0, 0)` }}
+              >
+                {chars.map((ch, idx) => {
+                  const isSpace = ch === " ";
+                  const isTyped = idx < matched;
+                  const wrong = idx >= matched && idx < typed.length;
+                  const isNext = idx === typed.length;
+                  const displayChar = isSpace ? "\u00A0" : ch;
+                  return (
                     <span
-                      className={
-                        tok.spaceIndex >= matched && tok.spaceIndex < typed.length
-                          ? "rounded-sm bg-rose-500/50"
-                          : tok.spaceIndex === typed.length && canType
-                            ? "rounded-[3px] bg-[#ff2e5b]/35 ring-1 ring-[#ff2e5b]/80"
-                            : undefined
-                      }
+                      key={idx}
+                      ref={isNext ? activeCharRef : undefined}
+                      className="inline-flex items-baseline"
                     >
-                      {" "}
+                      {caretPos === idx ? <span className="caret" aria-hidden="true" /> : null}
+                      <span
+                        className={
+                          isTyped
+                            ? "text-[#34f5c5]"
+                            : wrong || (isNext && canType && blockedChar)
+                              ? "rounded-[4px] bg-rose-500/45 px-[2px] text-rose-100 ring-1 ring-rose-400"
+                              : isNext && canType
+                                ? "rounded-[4px] bg-[#ff2e5b]/35 px-[2px] text-white ring-1 ring-[#ff2e5b]/85"
+                                : "text-slate-100/95"
+                        }
+                      >
+                        {displayChar}
+                      </span>
                     </span>
-                  ) : null}
-                </span>
-              ))}
+                  );
+                })}
+                {typed.length >= chars.length ? (
+                  <span ref={activeCharRef} className="inline-block w-1" />
+                ) : null}
+              </div>
             </div>
 
-            <div className="mt-2.5 h-1 w-full overflow-hidden rounded-full bg-white/10">
+            <div className="mt-1.5 h-[3px] w-full overflow-hidden rounded-full bg-white/10">
               <div
                 className="h-full rounded-full bg-gradient-to-r from-[#ff2e5b] via-[#ff6b2b] to-[#22d3ee] transition-[width] duration-150 ease-out"
                 style={{ width: `${Math.max(0, Math.min(100, (matched / Math.max(1, total)) * 100))}%` }}
@@ -1479,37 +1465,40 @@ export default function RaceClient({
               style={{ fontSize: "16px" }}
             />
           </div>
-          <p className="mt-1.5 hidden text-center text-[11px] font-medium text-white/45 sm:block">
+          <p className="mt-1 hidden text-center text-[10px] font-medium text-white/40 sm:block">
             C camera · F fullscreen · M music · T next track · N sound
           </p>
         </div>
       </div>
 
+      {/* Solid black launch veil while 3D world compiles during 3-2-1 countdown */}
+      <div
+        className={`pointer-events-none absolute inset-0 z-25 bg-[#06070c] transition-opacity duration-300 ease-out ${
+          showLaunchCurtain ? "opacity-100" : "opacity-0"
+        }`}
+        aria-hidden="true"
+      />
+
       {countLabel ? (
-        <div className="pointer-events-none absolute inset-x-0 top-[16%] z-20 flex flex-col items-center">
+        <div
+          className={`pointer-events-none absolute inset-x-0 z-30 flex flex-col items-center transition-all duration-300 ${
+            showLaunchCurtain ? "top-1/2 -translate-y-1/2" : "top-[16%]"
+          }`}
+        >
           <div key={countLabel} className="animate-count text-center">
             <p
               className={`font-brand font-bold uppercase leading-[0.82] ${
                 countLabel === "GO!"
                   ? "text-heat text-glow-heat text-8xl sm:text-[11rem]"
-                  : countLabel === "GET READY"
-                    ? "text-4xl tracking-[0.06em] text-white sm:text-6xl"
-                    : "text-white text-8xl sm:text-[11rem]"
+                  : "text-white text-8xl sm:text-[11rem]"
               }`}
             >
               {countLabel}
             </p>
           </div>
-          <p className="mt-2 text-[10px] font-semibold uppercase tracking-[0.34em] text-white/60 sm:text-xs">{countHint}</p>
-        </div>
-      ) : null}
-
-      {!sceneReady && hud.phase === "countdown" && !captureMode ? (
-        <div className="pointer-events-none absolute inset-x-0 top-[52%] z-20 text-center">
-          <span className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-black/55 px-4 py-1.5 text-[9px] font-semibold uppercase tracking-[0.24em] text-white/60 backdrop-blur">
-            <span className="inline-block h-3 w-3 animate-spin-slow rounded-full border border-ice/70 border-t-transparent" />
-            Warming up the tyres
-          </span>
+          <p className="mt-3 text-[11px] font-semibold uppercase tracking-[0.3em] text-white/55 sm:text-xs">
+            {showLaunchCurtain ? `${biomeLabel} · ${lengthLabel}` : countHint}
+          </p>
         </div>
       ) : null}
 
@@ -1930,12 +1919,12 @@ export function SoloRace({
     biome: BiomeId;
     difficulty: DifficultyId;
     seats: RaceSeatSeed[];
-  }>({ text, id: textId, tier, biome: "neon_city", difficulty, seats });
-  const biomeRef = useRef<BiomeId>("neon_city");
+  } | null>(null);
+  const biomeRef = useRef<BiomeId | null>(null);
 
   const buildSoloRun = useCallback(
     (nextPace: SoloPaceMode, nextRivals: RivalCount, excludeId: string | null) => {
-      const me = race.seats[0] ?? seats[0];
+      const me = seats[0];
       if (!me) return;
       const nextText = pickText(undefined, excludeId);
       const nextBiome = pickRandomBiome(biomeRef.current);
@@ -1973,14 +1962,18 @@ export function SoloRace({
       });
       setRun((v) => v + 1);
     },
-    [race.seats, seats],
+    [seats],
   );
 
-  // On initial mount, draw a fresh non-repeating quote and random 3D world biome.
+  // Pick the final quote, biome, and opponents once on mount before mounting the 3D scene.
   useEffect(() => {
     const frame = window.requestAnimationFrame(() => {
       const urlParams = new URLSearchParams(window.location.search);
-      if (urlParams.has("capture")) return;
+      if (urlParams.has("capture")) {
+        setRace({ text, id: textId, tier, biome: "neon_city", difficulty, seats });
+        setRun(1);
+        return;
+      }
       const saved = readSoloSettings();
       const effectivePace: SoloPaceMode = urlParams.has("adaptive")
         ? adaptive
@@ -2001,16 +1994,29 @@ export function SoloRace({
       setPaceMode(nextPace);
       setRivals(nextRivals);
       writeSoloSettings({ paceMode: nextPace, rivals: nextRivals });
-      buildSoloRun(nextPace, nextRivals, race.id);
+      buildSoloRun(nextPace, nextRivals, race?.id ?? null);
     },
-    [buildSoloRun, race.id],
+    [buildSoloRun, race?.id],
   );
 
   const raceAgain = useCallback(() => {
-    buildSoloRun(paceMode, rivals, race.id);
-  }, [buildSoloRun, paceMode, race.id, rivals]);
+    buildSoloRun(paceMode, rivals, race?.id ?? null);
+  }, [buildSoloRun, paceMode, race?.id, rivals]);
 
   const leave = useCallback(() => router.push("/"), [router]);
+
+  if (!race) {
+    return (
+      <div className="relative flex h-dvh w-full items-center justify-center overflow-hidden bg-[#06070c] text-white">
+        <div className="text-center">
+          <p className="font-brand text-8xl font-bold leading-[0.82] text-white sm:text-[11rem]">3</p>
+          <p className="mt-3 text-[11px] font-semibold uppercase tracking-[0.3em] text-white/55 sm:text-xs">
+            Loading track
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <RaceClient

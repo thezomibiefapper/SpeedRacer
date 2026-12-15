@@ -50,17 +50,17 @@ const NFS_GRADE_SHADER = {
       float b = texture2D(tDiffuse, vUv - dir).b;
       vec3 col = vec3(r, g, b);
 
-      // Subtle cool midnight shadows & crisp warm highlights (Need for Speed Heat palette balance)
+      // Neutral crisp color contrast without reddish corner cast
       float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      vec3 shadowTint = vec3(0.95, 0.99, 1.08);
-      vec3 highTint = mix(vec3(1.04, 1.01, 0.98), vec3(0.98, 1.03, 1.06), uTunnel);
+      vec3 shadowTint = vec3(0.98, 0.99, 1.03);
+      vec3 highTint = mix(vec3(1.01, 1.01, 1.01), vec3(0.99, 1.01, 1.03), uTunnel);
       col *= mix(shadowTint, highTint, smoothstep(0.08, 0.75, luma));
 
-      // Tiny warm energy pulse on gear-shift exhaust pop
-      col *= 1.0 + uBackfire * 0.045;
+      // Tiny energy pulse on gear-shift exhaust pop
+      col *= 1.0 + uBackfire * 0.035;
 
-      // Clean cinematic edge vignette
-      float vig = 1.0 - smoothstep(0.26, 0.78, r2) * (0.34 + uSpeed01 * 0.08);
+      // Subtle clean optical falloff (keeps corners clear and bright)
+      float vig = 1.0 - smoothstep(0.34, 0.85, r2) * (0.12 + uSpeed01 * 0.04);
       col *= vig;
 
       gl_FragColor = vec4(col, 1.0);
@@ -1660,10 +1660,10 @@ export class RaceRenderer {
             vec3 col = mix(uHorizon, uMidSky, smoothstep(0.0, 0.24, max(y, 0.0)));
             col = mix(col, uZenith, smoothstep(0.2, 0.78, max(y, 0.0)));
 
-            // Horizon atmospheric scattering & ambient glow band
-            float hazeBand = exp(-pow((y - 0.025) * 9.5, 2.0));
+            // Subtle horizon atmospheric scattering (keeps distant skyline sharp)
+            float hazeBand = exp(-pow((y - 0.025) * 11.5, 2.0));
             vec3 horizonGlow = mix(uGlowA, uGlowB, smoothstep(-0.7, 0.7, vDir.x));
-            col += horizonGlow * hazeBand * 0.48;
+            col += horizonGlow * hazeBand * 0.22;
 
             // Cosmic nebula clouds & arctic aurora bands
             if (uNebulaStr > 0.01 && y > -0.05) {
@@ -1746,11 +1746,11 @@ export class RaceRenderer {
               float c1 = fbm(cloudUv);
               float c2 = fbm(cloudUv * 2.1 - vec2(uTime * 0.012, 0.0));
               float density = smoothstep(0.42, 0.82, c1 * 0.72 + c2 * 0.36) * smoothstep(0.02, 0.22, y) * smoothstep(0.92, 0.3, y);
-              vec3 cloudBase = mix(uMidSky * 0.65, uHorizon * 0.95, 0.5);
-              vec3 cloudRim = uSunColor * pow(sunDot, 4.0) * 0.72;
-              vec3 cloudUnderGlow = horizonGlow * exp(-y * 5.0) * 0.38;
+              vec3 cloudBase = mix(uMidSky * 0.7, uHorizon * 0.88, 0.45);
+              vec3 cloudRim = uSunColor * pow(sunDot, 7.0) * 0.28;
+              vec3 cloudUnderGlow = horizonGlow * exp(-y * 5.0) * 0.16;
               vec3 cloudCol = cloudBase + cloudRim + cloudUnderGlow;
-              col = mix(col, cloudCol, density * uCloudDensity);
+              col = mix(col, cloudCol, density * uCloudDensity * 0.78);
             }
 
             if (y < 0.0) {
@@ -3136,7 +3136,7 @@ export class RaceRenderer {
   private buildMidnightRain(): void {
     if (this.reducedMotion || this.biome.weather === "none") return;
     const weather = this.biome.weather;
-    const count = weather === "snow" ? 420 : weather === "dust" ? 260 : weather === "spores" ? 280 : 380;
+    const count = weather === "snow" ? 210 : weather === "dust" ? 180 : weather === "spores" ? 240 : 300;
     this.rainCount = count;
     const positions = new Float32Array(count * 6);
     const seeds = new Float32Array(count * 4);
@@ -3168,14 +3168,14 @@ export class RaceRenderer {
               : 0xa6caf5;
     const baseOpacity =
       weather === "snow"
-        ? 0.62
+        ? 0.36
         : weather === "dust"
-          ? 0.28
+          ? 0.22
           : weather === "spores"
-            ? 0.55
+            ? 0.48
             : weather === "stardust"
-              ? 0.35
-              : 0.22;
+              ? 0.32
+              : 0.2;
 
     this.rainMat = this.trackDisposable(
       new THREE.LineBasicMaterial({
@@ -3197,7 +3197,7 @@ export class RaceRenderer {
     this.rainLines.visible = fade > 0.04;
     if (!this.rainLines.visible) return;
     const baseOp =
-      weather === "snow" ? 0.62 : weather === "dust" ? 0.28 : weather === "spores" ? 0.55 : weather === "stardust" ? 0.35 : 0.22;
+      weather === "snow" ? 0.36 : weather === "dust" ? 0.22 : weather === "spores" ? 0.48 : weather === "stardust" ? 0.32 : 0.2;
     this.rainMat.opacity = baseOp * fade;
 
     const cx = this.camera.position.x;
